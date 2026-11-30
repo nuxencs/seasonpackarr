@@ -666,11 +666,11 @@ func TestLink_OtherImportRootDoesNotWait(t *testing.T) {
 	unlock := lockImportRoot(filepath.Join(dir, "stalled"))
 	defer unlock()
 	source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+	// newPackInfo uses require, so it runs on the test goroutine.
+	placement := New(newPackInfo(t), PackFolderDestination(filepath.Join(dir, "import")))
 
 	done := make(chan []Outcome)
-	go func() {
-		done <- New(newPackInfo(t), PackFolderDestination(filepath.Join(dir, "import"))).Link([]PlannedLink{{Source: source, TorrentPath: episode1}})
-	}()
+	go func() { done <- placement.Link([]PlannedLink{{Source: source, TorrentPath: episode1}}) }()
 
 	select {
 	case outcomes := <-done:
