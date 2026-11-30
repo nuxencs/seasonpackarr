@@ -26,6 +26,10 @@ code of the real binary.
 - `<file>_test.go` tests the code in `<file>.go`. A large set can split by
   aspect: `<file>_<aspect>_test.go` (`search_cooldown_test.go`,
   `client_rss_test.go`, `inventory_benchmark_test.go`).
+- `<file>_windows_test.go` tests the Windows part in `<file>_windows.go`
+  (`internal/http/server_windows_test.go`). CI has no Windows runner, so
+  check that these files compile with
+  `GOOS=windows go test -c -o /dev/null ./<package>`.
 - `internal/prowlarr/client_transport_test.go` is in the external test package
   `prowlarr_test`. It proves that code outside the package can give the client
   an in-process transport through `prowlarr.New`. The other client tests stay
@@ -141,7 +145,8 @@ code of the real binary.
     IPv6 port.
   - A port that another listener holds returns one error with the address
     (in brackets for an IPv6 host), the cause, and the fix, and start logs no
-    listen failure.
+    listen failure. The OS words the cause (Windows localizes it), so the test
+    reads it from a second listen on the held port.
   - A changed `apiToken` in the file is accepted after the reload.
   - A canceled context shuts down the service.
   - Without a config file and a config directory, the database goes below the
