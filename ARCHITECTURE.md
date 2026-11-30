@@ -226,7 +226,7 @@
   an episode torrent or file when a season pack torrent of the client is
   compatible with it. It counts torrents and files in separate report fields.
   It groups the other episodes by show title and season number, so
-  one search covers all years and clients. It gives each listing to the
+  one search covers all years, country tags, and clients. It gives each listing to the
   season pack processor, and it accepts one pack for each season and release
   variant on one endpoint.
 - Discovery uses the candidate check for a dry run, the match with a fetch for

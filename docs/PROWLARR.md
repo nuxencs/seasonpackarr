@@ -301,7 +301,8 @@ added a stopped torrent; inspect the client before retrying.
    comparison. A pack for one variant does not suppress another variant. This
    check uses torrent summaries and the last scan of the source folders only.
    Group the remaining episodes by normalized series title and season. Different
-   or missing years share one query. Keep parsed years in the local release
+   or missing years share one query, and so do different or missing country
+   tags (`US`, `UK`). The local release checks keep the country tags apart. Keep parsed years in the local release
    checks, subject to `skipYearCompare`. Reuse a query across clients while
    keeping their source files and import policies separate. A
    covered client does not suppress a search needed by an independent client.

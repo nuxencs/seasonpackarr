@@ -98,7 +98,7 @@ A targeted Prowlarr search for season packs, started on demand or by an external
 _Avoid_: Backfill, manual backfill
 
 **Search group**:
-The episodes of one show title and one season number in the inventories of a search, of each year and each client. A search sends one query for it to each indexer.
+The episodes of one show title and one season number in the inventories of a search, of each year, each country tag, and each client. A search sends one query for it to each indexer.
 _Avoid_: Season group, title group
 
 **Query gap**:

@@ -4,13 +4,17 @@
 
 Current comparison logic checks:
 
-- the season: the show title, the country tag, the season number, and the
-  year unless `skipYearCompare` is enabled. `rls` takes `US`, `USA`, and `UK`
-  out of the title into the region, so the region is part of the season key,
-  and The.Office.US and The.Office.UK are two shows. A name with no country tag
-  is another show than a name with one. A standalone `&` in the title reads as
-  `and` (Sonarr writes `Will & Grace`, scene names `Will.and.Grace`). An `&`
-  inside a word stays as it is
+- the season: the show title, the region, the season number, and the year
+  unless `skipYearCompare` is enabled. `rls` takes a country tag (`US`, `USA`,
+  `UK`, also `AUS`, `CAN`, `GER`, `JPN`, and others) out of the title into the
+  region, so the region is part of the season key, and The.Office.US and
+  The.Office.UK are two shows. A name with no region and a name with a region
+  are different shows. A standalone `&` in the title reads as `and` (Sonarr
+  writes `Will & Grace`, scene names `Will.and.Grace`). An `&` inside a word
+  stays as it is
+- the search group key is broader: show title and season only, so the
+  episodes of each region share one query. The candidate check then keeps the
+  regions apart
 - resolution
 - source
 - release group
@@ -26,7 +30,8 @@ Current comparison logic checks:
   the episode is compatible
 - a season pack with another subtitle (`Part 1`, `Vol 1`) is another release
   variant (log field `subtitle`), so a part in the client gives no `210` for
-  the full season or another part, and it is no candidate. The files of a part
+  the full season or another part, and it is no candidate. The compare ignores
+  case and spaces, so `Part.1` and `PART1` are one part. The files of a part
   are not reused. Only packs compare the subtitle, because `rls` reads the
   episode title of an episode as its subtitle
 

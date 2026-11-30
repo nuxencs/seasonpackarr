@@ -410,7 +410,8 @@ These settings are global too: they apply to the torrents of each client, and no
 seasonpackarr compares the show title of a file name with the show title of the pack name:
 
 - A country tag is part of the show. `The Office (US)` matches `The.Office.US.S01...`, and does not match
-  `The.Office.UK.S01...` or `The.Office.S01...`. seasonpackarr reads the tags `US`, `USA`, and `UK` as country tags.
+  `The.Office.UK.S01...` or `The.Office.S01...`. The tags `US` and `USA` are one country. The release parser also
+  reads `AUS`, `CAN`, `GER`, `JPN`, and some other tags in upper case as country tags.
 - A standalone `&` matches the word `and`. `Will & Grace (1998) - S11E01 ...` matches `Will.and.Grace.S11...`. An `&`
   with no spaces (`Will&Grace`) is part of a word and does not match `and`.
 

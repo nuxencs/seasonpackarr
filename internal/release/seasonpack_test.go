@@ -57,6 +57,9 @@ func TestSeasonPackCompare(t *testing.T) {
 		// The compare checks the season itself, so a caller cannot get "same pack" for another show.
 		{name: "other show with the same release variant", other: func(r *rls.Release) { r.Title, r.Episode = "Other Show", 0 }, want: OtherSeason},
 		{name: "title spelling", other: func(r *rls.Release) { r.Title = "show" }, want: Compatible},
+		{name: "ampersand in the title", pack: func(r *rls.Release) { r.Title = "Show and Tell" }, other: func(r *rls.Release) { r.Title = "Show & Tell" }, want: Compatible},
+		{name: "other country tag", pack: func(r *rls.Release) { r.Region = "USA" }, other: func(r *rls.Release) { r.Region = "UK" }, want: OtherSeason},
+		{name: "no country tag and a country tag", other: func(r *rls.Release) { r.Region = "USA" }, want: OtherSeason},
 		{name: "no year and a year", other: func(r *rls.Release) { r.Year = 2023 }, want: OtherSeason},
 		{name: "a year and no year", pack: func(r *rls.Release) { r.Year = 2023 }, want: OtherSeason},
 		{name: "other year", pack: func(r *rls.Release) { r.Year = 2024 }, other: func(r *rls.Release) { r.Year = 2023 }, want: OtherSeason},
@@ -192,6 +195,7 @@ func TestSeasonPackCompare(t *testing.T) {
 			want:     OtherReleaseVariant,
 			mismatch: Mismatch{Field: MismatchSubtitle, Want: "Part 2", Got: "Part 1"},
 		},
+		{name: "part subtitle spelling", pack: func(r *rls.Release) { r.Subtitle = "Part 1" }, other: func(r *rls.Release) { r.Episode, r.Subtitle = 0, "PART1" }, want: SamePack},
 		{name: "season pack with the same part subtitle", pack: func(r *rls.Release) { r.Subtitle = "Vol 1" }, other: func(r *rls.Release) { r.Episode, r.Subtitle = 0, "VOL 1" }, want: SamePack},
 		// rls reads the episode title of an episode as its subtitle, so the subtitle of an episode is no part.
 		{name: "episode title", other: func(r *rls.Release) { r.Type, r.Subtitle = rls.Episode, "Pilot" }, want: Compatible},

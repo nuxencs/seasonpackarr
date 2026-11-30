@@ -152,12 +152,13 @@ For diagnostics, read these log lines at `INFO`:
   release of the same season that is another release variant. Its `reason`
   field is `compatibility_mismatch`. The `field` value names the first
   property that differs (`resolution`, `source`, `release_group`, `cut`,
-  `edition`, `repack_status`, `hdr`, `streaming_service`, or `subtitle`). `want` and `got`
-  are the values of the requested pack and of the client release, and
-  `client_release` is the name of the client release. `subtitle` is for a
-  season pack in the client that holds only a part of the season, such as
-  `Show.S01.Part.1...` or `Show.S01.Vol.1...`: it is another pack than the full
-  season or another part, so it gives no `210`, and it is not reused.
+  `edition`, `repack_status`, `hdr`, `streaming_service`, or `subtitle`).
+  `want` and `got` are the values of the requested pack and of the client
+  release, and `client_release` is the name of the client release. `subtitle`
+  is for a season pack in the client that holds only a part of the season,
+  such as `Show.S01.Part.1...` or `Show.S01.Vol.1...`. It is a different pack
+  from the full season and from the other parts, so it gives no `210`, and it
+  is not reused.
 - `torrent episode is not reusable`: the match did not reuse a torrent
   episode. Its `reason` field is `source_episode_not_found`,
   `compatibility_mismatch`, or `duplicate_torrent_target`. For

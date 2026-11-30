@@ -91,10 +91,15 @@ func (p SeasonPack) variantMismatch(other *rls.Release) (Mismatch, bool) {
 		return Mismatch{Field: MismatchStreamingService, Want: pack.Collection, Got: other.Collection}, true
 	// A season pack with "Part 1" or "Vol 1" holds only some episodes, so it is not the full season or another part.
 	// Only packs compare it: rls reads the episode title of an episode as its subtitle.
-	case other.Type.Is(rls.Series) && rls.MustNormalize(pack.Subtitle) != rls.MustNormalize(other.Subtitle):
+	case other.Type.Is(rls.Series) && normalizeSubtitle(pack.Subtitle) != normalizeSubtitle(other.Subtitle):
 		return Mismatch{Field: MismatchSubtitle, Want: pack.Subtitle, Got: other.Subtitle}, true
 	}
 	return Mismatch{}, false
+}
+
+// normalizeSubtitle drops the spaces of a normalized subtitle, so "Part.1" and "PART1" are one part.
+func normalizeSubtitle(subtitle string) string {
+	return strings.ReplaceAll(rls.MustNormalize(subtitle), " ", "")
 }
 
 // simplifyWEB reads WEB-DL as WEB when simplify is set.
