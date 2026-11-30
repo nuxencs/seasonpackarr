@@ -158,7 +158,8 @@ Select **Add new** again and choose **Webhook**. Enter:
 ```
 
 Use the same `clientname` in both entries. If you leave out `clientname`, seasonpackarr uses the client named `default`,
-and the request fails when that client does not exist.
+and the request fails when that client does not exist. Use only the keys `name`, `torrent`, and `clientname`.
+seasonpackarr rejects any other key with status `470`, for example the misspelled `client_name`, and the error names it.
 
 #### Check the order
 

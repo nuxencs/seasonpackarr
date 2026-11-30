@@ -51,6 +51,13 @@ The body is one JSON object:
 - `clientname`: the name of a client under `clients` in the config. When it is
   empty, seasonpackarr uses the client named `default`.
 
+Each endpoint rejects a key that is not one of these three with `470`, so a
+misspelled key such as `client_name` cannot send the request to the client
+`default`. The error names each unknown key and the accepted keys, for example
+`unknown request key "client_name"; the accepted keys are name, torrent, and
+clientname`. Letter case does not matter, so `clientName` is the same key as
+`clientname`.
+
 ### What each endpoint does
 
 - **Candidate check** (`/api/candidate`) compares the release name with the
@@ -115,8 +122,9 @@ body:
 ```
 
 A body that is not valid JSON gets `470`. The match and the import send an
-`ERROR` notification for it with no release name. The candidate check sends
-none.
+`ERROR` notification for it with no release name. A body with an unknown key
+also gets `470`, and its notification has the release name. The candidate
+check sends none.
 
 ## Status codes
 

@@ -36,6 +36,11 @@ autobrr filter disabled until step 6.
   know. v1.0.0 names each unknown key in `config.yaml` and does not start. An
   unknown `SEASONPACKARR__` environment variable logs a warning. See
   [remove unknown keys](#remove-unknown-keys).
+- **Unknown request keys are rejected.** v0.16.0 and v1.0.0 ignored a key of a
+  candidate, match, or import request that they did not know, so a misspelled
+  `clientname` sent the request to the client `default`. Later versions reject
+  the request with `470` and name the key. Use only `name`, `torrent`, and
+  `clientname`, as in the payloads of this guide.
 - **seasonpackarr creates a database.** v1.0.0 creates `seasonpackarr.db` at
   startup, also when you do not use Prowlarr. You do not install or configure a
   database. See [application data](INSTALL.md#application-data).
