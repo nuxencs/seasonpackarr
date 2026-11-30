@@ -66,6 +66,29 @@ Category-only policy sends the category without `savepath` or `autoTMM`, so
 qBittorrent keeps its own path-selection and automatic-management behavior.
 Before creating hardlinks, seasonpackarr reads the same global Auto TMM and
 manual category-path preferences to select the destination qBittorrent will use.
+For a category without its own save path, it follows `categorySavePath` of
+qBittorrent: each run of the characters `:?"*<>|` in the name becomes one
+space, and a subcategory `parent/child` goes below the path of its parent only
+from qBittorrent 5.0 with subcategories on, and always from 5.2 (WebAPI 2.15).
+In other cases, the folder is `<default save path>/parent/child`.
+seasonpackarr reads the WebAPI version only when an ancestor category has its
+own save path, because only then do the two rules give different folders.
+`TestQbitDaemon_ImportDestinationMatchesCategoryPath` checks this against each
+supported version. A name that ends with one of these characters gives a
+folder that ends with a space. qBittorrent 4.3 removes it, because it trims
+the whole save path, and 4.4 and newer keep it, so seasonpackarr reads the
+version for such a name.
+A policy with a download path sends its save path, so it keeps the folder of
+earlier seasonpackarr versions: below the parent, with the name unchanged.
+
+A category-only import refuses two names with `459`. A name with white space at
+the start or end goes to another folder, because the add sends the name without
+it. A name with `..` can give a folder above the path that the name extends:
+the default save path, or the save path of the nearest ancestor category.
+Hardlink target paths are safety-critical, so the import refuses such a name
+and does not copy the qBittorrent result. A `..` that stays below that path,
+such as `x/..`, keeps its folder. `TestQbitDaemon_ImportDestinationRefusesUnsafeCategoryName`
+checks both refusals against each supported version.
 An explicit save or download path also sends the resolved final save path,
 which opts that torrent out of Auto TMM.
 

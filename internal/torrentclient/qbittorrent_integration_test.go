@@ -182,6 +182,107 @@ func TestQbitDaemon_ImportDestinationFollowsPreferences(t *testing.T) {
 	}
 }
 
+// TestQbitDaemon_ImportDestinationMatchesCategoryPath imports with a
+// category-only policy and Auto TMM on, into a category without its own save
+// path. The pack is on disk at the import root, as the hardlinks would be.
+// qBittorrent must use that root as the save path and find every episode
+// there. It runs with subcategories off and on, where the daemon accepts it.
+func TestQbitDaemon_ImportDestinationMatchesCategoryPath(t *testing.T) {
+	importDir := requireDaemon(t, envQbitHost)
+	probe := newQbitDaemonClient(t, domain.ImportPolicy{SavePath: importDir})
+	raw := qbitDaemonAPI(t, probe)
+	original, err := raw.GetAppPreferences()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, raw.SetPreferences(map[string]any{
+			"auto_tmm_enabled":  original.AutoTmmEnabled,
+			"save_path":         original.SavePath,
+			"use_subcategories": original.UseSubcategories,
+		}), "restore preferences")
+	})
+	require.NoError(t, raw.SetPreferences(map[string]any{"auto_tmm_enabled": true, "save_path": importDir}))
+
+	for _, subcategories := range []bool{false, true} {
+		t.Run(fmt.Sprintf("subcategories %t", subcategories), func(t *testing.T) {
+			require.NoError(t, raw.SetPreferences(map[string]any{"use_subcategories": subcategories}))
+			suffix := time.Now().UnixNano()
+			parent := fmt.Sprintf("seasonpackarr parent %d", suffix)
+			require.NoError(t, raw.CreateCategory(parent, filepath.Join(importDir, "parentpath")))
+			t.Cleanup(func() { assert.NoError(t, raw.RemoveCategories([]string{parent}), "remove category") })
+
+			tests := []struct{ name, category string }{
+				{"space", fmt.Sprintf("tv sonarr %d", suffix)},
+				{"non-ASCII", fmt.Sprintf("Séries %d", suffix)},
+				{"colon", fmt.Sprintf("tv:anime %d", suffix)},
+				{"each invalid character", fmt.Sprintf(`a:b?c"d*e<f>g|h %d`, suffix)},
+				{"invalid character at the end", fmt.Sprintf("tv %d:", suffix)},
+				{"subcategory of parent with path", parent + "/child"},
+				{"subcategory of implicit parent", fmt.Sprintf("tv:x %d/child", suffix)},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					require.NoError(t, raw.CreateCategory(tt.category, ""))
+					// qBittorrent can create the parent of a subcategory. Removing a missing category is no error.
+					parentOf, _, _ := strings.CutLast(tt.category, "/")
+					t.Cleanup(func() { assert.NoError(t, raw.RemoveCategories([]string{tt.category, parentOf}), "remove categories") })
+					c := newQbitDaemonClient(t, domain.ImportPolicy{Category: tt.category})
+					destination, err := c.ImportDestination(t.Context())
+					require.NoError(t, err)
+					root := destination.Root()
+					rel, err := filepath.Rel(importDir, root)
+					require.NoError(t, err)
+					require.True(t, filepath.IsLocal(rel), "import root %q leaves %q", root, importDir)
+
+					pack := daemontest.WriteCompletePack(t, root, daemontest.PackName(t))
+					importQbitPack(t, c, importRequest(pack, root, true))
+
+					tor, active := waitQbitActive(t, c, pack.Hashes.Legacy)
+					t.Logf("category %q: import root %q, qBittorrent save path %q", tt.category, root, tor.SavePath)
+					assert.Equal(t, root, filepath.Clean(tor.SavePath), "qBittorrent must save where the hardlinks are")
+					assert.True(t, active, "torrent not active: state=%s", tor.State)
+					assertPartialProgress(t, tor.Progress, daemontest.PackEpisodes)
+				})
+			}
+		})
+	}
+}
+
+// TestQbitDaemon_ImportDestinationRefusesUnsafeCategoryName: a real category
+// with white space at an end, or with a .. that leaves the default save path,
+// gets 459 from a category-only import. Before the refusal, qBittorrent saved
+// such a torrent in another folder than the hardlinks, or the hardlinks left
+// the default save path.
+func TestQbitDaemon_ImportDestinationRefusesUnsafeCategoryName(t *testing.T) {
+	importDir := requireDaemon(t, envQbitHost)
+	probe := newQbitDaemonClient(t, domain.ImportPolicy{SavePath: importDir})
+	raw := qbitDaemonAPI(t, probe)
+	original, err := raw.GetAppPreferences()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, raw.SetPreferences(map[string]any{"auto_tmm_enabled": original.AutoTmmEnabled, "save_path": original.SavePath}), "restore preferences")
+	})
+	require.NoError(t, raw.SetPreferences(map[string]any{"auto_tmm_enabled": true, "save_path": importDir}))
+
+	suffix := time.Now().UnixNano()
+	for _, category := range []string{
+		fmt.Sprintf(" tv %d", suffix),
+		fmt.Sprintf("tv %d ", suffix),
+		"..",
+		fmt.Sprintf("x %d/../..", suffix),
+	} {
+		t.Run(fmt.Sprintf("%q", category), func(t *testing.T) {
+			require.NoError(t, raw.CreateCategory(category, ""))
+			parentOf, _, _ := strings.Cut(category, "/")
+			t.Cleanup(func() { assert.NoError(t, raw.RemoveCategories([]string{category, parentOf}), "remove categories") })
+			c := newQbitDaemonClient(t, domain.ImportPolicy{Category: category})
+
+			_, err := c.ImportDestination(t.Context())
+			require.Error(t, err)
+			assert.Equal(t, domain.StatusImportConfigError, ImportStatusCode(err), err)
+		})
+	}
+}
+
 // TestQbitDaemon_ReadsOnlyInventoryScope checks the server-side category and
 // tag filters, the merge of a torrent in two results, the local excludes on
 // the qBittorrent tag list, and the lookup of an added torrent outside the scope.

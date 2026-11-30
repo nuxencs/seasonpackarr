@@ -42,10 +42,21 @@ The body is one JSON object:
 
 - `name`: the release name from the announce. It is required.
 - `torrent`: the bytes of the `.torrent` file, as a base64 string or as the
-  byte list that autobrr writes for `{{ .TorrentDataRawBytes | js }}`. Match
-  and import require it. The candidate check ignores it.
+  byte list that autobrr writes for `{{ .TorrentDataRawBytes | js }}`
+  (`"[100 56 ...]"`). Both are JSON strings, so JSON escapes such as `\n` and
+  `\/` are allowed, and the base64 text can have line breaks. An empty string
+  or `null` is a missing torrent (`467`). Any other value, for example a JSON
+  array of numbers, gets `466`. Match and import require it. The candidate
+  check ignores it.
 - `clientname`: the name of a client under `clients` in the config. When it is
   empty, seasonpackarr uses the client named `default`.
+
+Each endpoint rejects a key that is not one of these three with `470`, so a
+misspelled key such as `client_name` cannot send the request to the client
+`default`. The error names each unknown key and the accepted keys, for example
+`unknown request key "client_name"; the accepted keys are name, torrent, and
+clientname`. Letter case does not matter, so `clientName` is the same key as
+`clientname`.
 
 ### What each endpoint does
 
@@ -111,8 +122,9 @@ body:
 ```
 
 A body that is not valid JSON gets `470`. The match and the import send an
-`ERROR` notification for it with no release name. The candidate check sends
-none.
+`ERROR` notification for it with no release name. A body with an unknown key
+also gets `470`, and its notification has the release name. The candidate
+check sends none.
 
 ## Status codes
 

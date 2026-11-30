@@ -108,6 +108,9 @@ code of the real binary.
   operations. They assert the outcome, the files on disk and their inodes, the
   calls of the fake client, and the log lines. A test that removes a file after
   the scan proves that the candidate check reads no filesystem.
+- A fuzz test is `Fuzz<Function>` in the test file of the function
+  (`FuzzDecodeTorrentBytes` in `internal/torrents/decode_test.go`). Its seeds
+  include each input that once failed. The default suite runs only the seeds.
 - `fixtures_test.go` holds the fakes and fixtures that more than one test file
   of the package uses. A fake that one file uses stays in that file.
 - `internal/torrentclient/torrentclienttest` holds the fake torrent client
