@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"text/template"
 	"time"
 
 	"github.com/nuxencs/seasonpackarr/internal/domain"
@@ -505,6 +506,71 @@ func TestEndpoints_NotifyRequestThatIsNotValidJSON(t *testing.T) {
 		assert.ErrorContains(t, sent.payload.Error, "invalid character")
 	}
 	assert.ElementsMatch(t, []string{"Match", "Import"}, actions)
+}
+
+// TestMatchEndpoint_DecodesEachTorrentForm: docs/API.md allows a base64 string
+// or the byte list that autobrr writes for {{ .TorrentDataRawBytes | js }}. A
+// hand-built request writes the base64 string with JSON escapes: jq writes the
+// line breaks of GNU base64 as \n, PHP json_encode writes / as \/, and any
+// character can be a \u escape.
+func TestMatchEndpoint_DecodesEachTorrentForm(t *testing.T) {
+	f := newProcessorHTTPFixture(t, fixtureOptions{packEpisodes: 2, clientEpisodes: 2})
+	encoded := base64.StdEncoding.EncodeToString(f.torrent)
+	var wrapped []string
+	for line := range slices.Chunk([]byte(encoded), 76) {
+		wrapped = append(wrapped, string(line))
+	}
+	byteList := fmt.Sprint(f.torrent)
+	jsonString := func(s string) json.RawMessage {
+		raw, err := json.Marshal(s)
+		require.NoError(t, err)
+		return raw
+	}
+	tests := map[string]json.RawMessage{
+		"base64":                            jsonString(encoded),
+		"base64 with escaped line breaks":   jsonString(strings.Join(wrapped, "\n") + "\n"),
+		"base64 with escaped characters":    json.RawMessage(fmt.Sprintf(`"\u%04x%s"`, encoded[0], strings.ReplaceAll(encoded[1:], "/", `\/`))),
+		"autobrr byte list":                 jsonString(template.JSEscapeString(byteList)),
+		"byte list with spaces at the ends": jsonString(" " + byteList + " "),
+		"byte list with no brackets":        jsonString(strings.Trim(byteList, "[]") + " "),
+	}
+	for name, torrent := range tests {
+		t.Run(name, func(t *testing.T) {
+			payload := f.packPayload()
+			payload["torrent"] = torrent
+			res := f.postJSON(t, "/api/match", payload)
+			assert.Equal(t, domain.StatusSuccessfulMatch.Code(), res.Code, res.Body.String())
+		})
+	}
+}
+
+// TestMatchEndpoint_RejectsUndocumentedTorrentForm: a torrent value that is
+// not a base64 string or a byte list gets 466, never a parse error of a wrong
+// decode or a panic. The error names the accepted forms and holds no torrent bytes.
+func TestMatchEndpoint_RejectsUndocumentedTorrentForm(t *testing.T) {
+	f := newProcessorHTTPFixture(t, fixtureOptions{packEpisodes: 2, clientEpisodes: 2})
+	numbers := strings.Fields(strings.Trim(fmt.Sprint(f.torrent), "[]"))
+	tests := map[string]string{
+		"JSON array of numbers":          "[" + strings.Join(numbers, ", ") + "]",
+		"JSON number":                    "100",
+		"JSON object":                    `{"bytes":"ZA=="}`,
+		"byte list with a number of 256": `"[100 256 101]"`,
+		"byte list with a word":          `"[100 56 x 101]"`,
+		"byte list with a sign":          `"[100 -56 101]"`,
+		"byte list with a comma":         `"[100, 56, 101]"`,
+		"byte list without a number":     `"[ ]"`,
+	}
+	for name, torrent := range tests {
+		t.Run(name, func(t *testing.T) {
+			payload := f.packPayload()
+			payload["torrent"] = json.RawMessage(torrent)
+			res := f.postJSON(t, "/api/match", payload)
+			require.Equal(t, domain.StatusDecodeTorrentBytesError.Code(), res.Code, res.Body.String())
+			var body struct{ Error string }
+			require.NoError(t, json.Unmarshal(res.Body.Bytes(), &body))
+			assert.Equal(t, "could not decode torrent bytes: expected a base64 string or the byte list that autobrr writes", body.Error)
+		})
+	}
 }
 
 func TestEndpoints_ImportReusesAcceptedPlan(t *testing.T) {
