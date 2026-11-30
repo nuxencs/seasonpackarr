@@ -614,8 +614,8 @@ The error names the setting or the variable. It does not show the value, because
 - `logLevel` must be `ERROR`, `WARN`, `INFO`, `DEBUG`, or `TRACE`, and each entry of `notifications.notificationLevel`
   must be `MATCH`, `INFO`, or `ERROR`. Letter case does not matter, so `warn` is `WARN`. Another value, such as
   `WARNING` or one text `"MATCH,ERROR"` in place of a list, stops the load.
-- When `search.apiKey` or `search.rssInterval` is set, `search.prowlarrURL` and `search.apiKey` are required. The
-  error names the missing key.
+- When one of `search.prowlarrURL`, `search.apiKey`, and a positive `search.rssInterval` is set, `search.prowlarrURL`
+  and `search.apiKey` are both required. The error names the missing key.
 
 The commands that call the running service, such as `candidate` and `setup filter`, read only the host, the API token,
 and the client names. A bad server-only variable, for example `SEASONPACKARR__SMART_MODE=yes`, does not stop them.
