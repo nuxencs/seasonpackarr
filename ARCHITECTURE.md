@@ -274,7 +274,8 @@
 - The search times are discovery state: one row for each search group, client,
   and indexer. A connection change clears them, and a row expires after 90 days.
 - `cmd/start.go` creates `seasonpackarr.db` beside the active config. Environment-only
-  setups use the explicit config directory or the user data directory.
+  setups use the explicit config directory or the user data directory. A relative
+  `logPath` resolves against the same config directory.
 - The application owns one SQL connection with WAL journaling, SQLite-managed
   automatic checkpoints, and FULL synchronization. Each commit synchronizes the
   WAL to preserve acknowledged writes through an OS crash or power loss, subject

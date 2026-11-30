@@ -37,7 +37,9 @@ search:
 
 `prowlarrURL` is the base URL, including the URL base when used. Do not append
 `/api/v1`. `apiKey` is Prowlarr's API key. The service does not need a download
-client configured in Prowlarr.
+client configured in Prowlarr. When one of `prowlarrURL`, `apiKey`, and a
+positive `rssInterval` is set, `prowlarrURL` and `apiKey` are both required. The
+load error names the missing key.
 
 `indexerIDs` applies to RSS polls and searches. An empty list selects all
 enabled Prowlarr torrent indexers that support the requested mode: `supportsRss`

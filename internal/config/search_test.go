@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -101,6 +102,29 @@ func TestSearchConfig_RejectsInvalidSettings(t *testing.T) {
 			_, err := loadWithFile(t, "clients: {}\nsearch:\n  "+search+"\n")
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), "secret")
+		})
+	}
+}
+
+// The generated config says of search.rssInterval: "Set to 15m to enable it." Without a Prowlarr URL, the error must
+// name the missing key, not a rule for a URL that the user did not set.
+func TestSearchConfig_MissingOrBadConnectionNamesTheKey(t *testing.T) {
+	const (
+		urlRequired = "search.prowlarrURL (SEASONPACKARR__SEARCH_PROWLARR_URL) is required when search.apiKey or search.rssInterval is set"
+		keyRequired = "search.apiKey (SEASONPACKARR__SEARCH_API_KEY) is required when search.prowlarrURL or search.rssInterval is set"
+		badURL      = "search.prowlarrURL (SEASONPACKARR__SEARCH_PROWLARR_URL): Prowlarr URL must be"
+	)
+	for search, want := range map[string]string{
+		"rssInterval: 15m":                  urlRequired,
+		"apiKey: key":                       urlRequired,
+		"prowlarrURL: http://prowlarr:9696": keyRequired,
+		"prowlarrURL: http://prowlarr:9696\n  apiKey: \" \"":   keyRequired,
+		"prowlarrURL: file:///tmp/prowlarr\n  apiKey: key":     badURL,
+		"prowlarrURL: http://prowlarr:9696?x=1\n  apiKey: key": badURL,
+	} {
+		t.Run(search, func(t *testing.T) {
+			_, err := loadWithFile(t, "clients: {}\nsearch:\n  "+search+"\n")
+			assert.ErrorContains(t, err, want)
 		})
 	}
 }

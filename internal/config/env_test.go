@@ -164,3 +164,26 @@ func TestLoad_MatchesEnvironmentNamesAsTheSystemDoes(t *testing.T) {
 	}
 	assert.Equal(t, want, cfg.Host)
 }
+
+// A client variable has its client name in upper case, so it must reach a client that config.yaml names in mixed case.
+// Otherwise it adds a second client, and the load fails with `client "qbit": host is required`.
+func TestLoad_ClientVariableSetsClientWithMixedCaseName(t *testing.T) {
+	contents := "clients:\n  Qbit:\n    host: 127.0.0.1\n    port: 8080\n    import:\n      category: tv\n"
+
+	cfg, err := loadWithFile(t, contents, "SEASONPACKARR__CLIENTS_QBIT_PASSWORD=secret")
+
+	require.NoError(t, err)
+	require.Len(t, cfg.Clients, 1)
+	require.Contains(t, cfg.Clients, "Qbit")
+	assert.Equal(t, "secret", cfg.Clients["Qbit"].Password)
+}
+
+func TestLoad_RejectsClientVariableThatMatchesTwoClients(t *testing.T) {
+	client := "    host: 127.0.0.1\n    import:\n      category: tv\n"
+	contents := "clients:\n  Qbit:\n" + client + "  qbit:\n" + client
+
+	_, err := loadWithFile(t, contents, "SEASONPACKARR__CLIENTS_QBIT_PASSWORD=secret")
+
+	require.ErrorContains(t, err, `environment variable SEASONPACKARR__CLIENTS_QBIT_PASSWORD matches the clients "Qbit" and "qbit"; give the clients names that differ in more than letter case`)
+	assert.NotContains(t, err.Error(), "secret")
+}
