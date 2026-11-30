@@ -180,6 +180,94 @@ func TestLoad_LowercasesContentLayoutFromEachSource(t *testing.T) {
 	}
 }
 
+func TestLoad_ReadsLogLevelInEachCase(t *testing.T) {
+	for name, tt := range map[string]struct {
+		contents string
+		environ  []string
+	}{
+		"file":        {contents: "logLevel: warn\n"},
+		"environment": {environ: []string{"SEASONPACKARR__LOG_LEVEL=Warn"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := loadWithFile(t, "clients: {}\n"+tt.contents, tt.environ...)
+
+			require.NoError(t, err)
+			assert.Equal(t, "WARN", cfg.LogLevel)
+		})
+	}
+}
+
+// zerolog gives DEBUG for a level that it does not know, and the start line shows the unknown level.
+func TestLoad_RejectsUnknownLogLevel(t *testing.T) {
+	const wantErr = "logLevel (SEASONPACKARR__LOG_LEVEL) must be ERROR, WARN, INFO, DEBUG, or TRACE"
+	for _, level := range []string{"WARNING", "ERR", "INF0", "disabled"} {
+		for _, source := range []string{"file", "environment"} {
+			t.Run(level+" from the "+source, func(t *testing.T) {
+				contents := "clients: {}\n"
+				var environ []string
+				if source == "file" {
+					contents += "logLevel: " + level + "\n"
+				} else {
+					environ = append(environ, "SEASONPACKARR__LOG_LEVEL="+level)
+				}
+
+				_, err := loadWithFile(t, contents, environ...)
+
+				assert.ErrorContains(t, err, wantErr)
+			})
+		}
+	}
+}
+
+// zerolog parses "" as a level above PANIC, so an empty logLevel that reached the logger would hide every event.
+func TestLoad_EmptyLogLevelUsesTheDefault(t *testing.T) {
+	cfg, err := loadWithFile(t, "clients: {}\nlogLevel: \"\"\n")
+	require.NoError(t, err)
+	assert.Equal(t, "DEBUG", cfg.LogLevel)
+
+	holder, configFile := newTestAppConfig(t, "clients: {}\nlogLevel: INFO\n")
+	require.Empty(t, reloadWithFile(t, holder, configFile, "clients: {}\nlogLevel: \"\"\n"))
+	assert.Equal(t, "DEBUG", holder.Snapshot().LogLevel)
+}
+
+// The sender compares the levels in upper case, so a level in another case must reach it in upper case.
+func TestLoad_ReadsNotificationLevelInEachCase(t *testing.T) {
+	for name, tt := range map[string]struct {
+		contents string
+		environ  []string
+	}{
+		"file":        {contents: "notifications:\n  notificationLevel: [match, Error]\n"},
+		"environment": {environ: []string{"SEASONPACKARR__NOTIFICATIONS_NOTIFICATION_LEVEL=match,Error"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := loadWithFile(t, "clients: {}\n"+tt.contents, tt.environ...)
+
+			require.NoError(t, err)
+			assert.Equal(t, []string{"MATCH", "ERROR"}, cfg.Notifications.NotificationLevel)
+		})
+	}
+}
+
+// An unknown level matches no event, so the load would pass and no notification would arrive.
+func TestLoad_RejectsUnknownNotificationLevel(t *testing.T) {
+	const wantErr = "notifications.notificationLevel (SEASONPACKARR__NOTIFICATIONS_NOTIFICATION_LEVEL) has an unknown level; use a list of MATCH, INFO, and ERROR"
+	for name, tt := range map[string]struct {
+		contents string
+		environ  []string
+	}{
+		"typo":                  {contents: "notifications:\n  notificationLevel: [MATCHES, ERRORS]\n"},
+		"one text with a comma": {contents: "notifications:\n  notificationLevel: \"MATCH,ERROR\"\n"},
+		"variable with a typo":  {environ: []string{"SEASONPACKARR__NOTIFICATIONS_NOTIFICATION_LEVEL=MATCH,EROR"}},
+		"variable with a space": {environ: []string{"SEASONPACKARR__NOTIFICATIONS_NOTIFICATION_LEVEL=MATCH ERROR"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadWithFile(t, "clients: {}\n"+tt.contents, tt.environ...)
+
+			assert.ErrorContains(t, err, wantErr)
+		})
+	}
+}
+
 func TestReload_RejectsBadValueAndKeepsLastSnapshot(t *testing.T) {
 	for name, tt := range map[string]struct {
 		environ []string

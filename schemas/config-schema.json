@@ -26,12 +26,20 @@
     },
     "logLevel": {
       "type": "string",
-      "enum": [
-        "ERROR",
-        "DEBUG",
-        "INFO",
-        "WARN",
-        "TRACE"
+      "description": "Any letter case. An empty value gives the default. The enum gives editor completion, and the pattern accepts the other letter cases.",
+      "anyOf": [
+        {
+          "enum": [
+            "ERROR",
+            "DEBUG",
+            "INFO",
+            "WARN",
+            "TRACE"
+          ]
+        },
+        {
+          "pattern": "^([Ee][Rr][Rr][Oo][Rr]|[Dd][Ee][Bb][Uu][Gg]|[Ii][Nn][Ff][Oo]|[Ww][Aa][Rr][Nn]|[Tt][Rr][Aa][Cc][Ee])?$"
+        }
       ],
       "default": "DEBUG"
     },
@@ -429,10 +437,18 @@
           "type": "array",
           "items": {
             "type": "string",
-            "enum": [
-              "MATCH",
-              "INFO",
-              "ERROR"
+            "description": "Any letter case. The enum gives editor completion, and the pattern accepts the other letter cases.",
+            "anyOf": [
+              {
+                "enum": [
+                  "MATCH",
+                  "INFO",
+                  "ERROR"
+                ]
+              },
+              {
+                "pattern": "^([Mm][Aa][Tt][Cc][Hh]|[Ii][Nn][Ff][Oo]|[Ee][Rr][Rr][Oo][Rr])$"
+              }
             ]
           },
           "minItems": 1,

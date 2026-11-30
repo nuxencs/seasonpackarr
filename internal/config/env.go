@@ -276,19 +276,45 @@ func applyEnvironmentSettings(
 			if !known {
 				continue
 			}
-			// The client is created here when absent, so clients defined only
-			// through environment variables work too.
-			clientName = strings.ToLower(clientName)
-			if cfg.Clients[clientName] == nil {
-				cfg.Clients[clientName] = &domain.Client{}
+			client, matchErr := clientForVariable(cfg.Clients, clientName)
+			if matchErr != nil {
+				errs = append(errs, fmt.Errorf("environment variable %s %w", variable.name, matchErr))
+				continue
 			}
-			err = set(cfg.Clients[clientName], value)
+			err = set(client, value)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("environment variable %s %w", variable.name, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// clientForVariable returns the client that a client variable names. The name in the variable is in upper case, so it
+// matches a config.yaml name in any case. A client that no entry names is created in lower case, so clients defined
+// only through environment variables work too.
+func clientForVariable(clients map[string]*domain.Client, name string) (*domain.Client, error) {
+	var matches []string
+	for configName := range clients {
+		if strings.EqualFold(configName, name) {
+			matches = append(matches, configName)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		client := &domain.Client{}
+		clients[strings.ToLower(name)] = client
+		return client, nil
+	case 1:
+		// A null entry gets a client, as an absent one does.
+		if clients[matches[0]] == nil {
+			clients[matches[0]] = &domain.Client{}
+		}
+		return clients[matches[0]], nil
+	default:
+		slices.Sort(matches)
+		return nil, fmt.Errorf("matches the clients %q and %q; give the clients names that differ in more than letter case", matches[0], matches[1])
+	}
 }
 
 // UnknownEnvironmentVariables returns the sorted SEASONPACKARR__ variables in
