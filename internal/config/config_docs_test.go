@@ -69,9 +69,8 @@ func TestComposeExample_ListsEachDeclaredVariable(t *testing.T) {
 	}
 }
 
-// composeEnvironment returns the variables that Docker Compose sets from the example file. Compose leaves a variable
-// with no value unset and sends each other value as text.
-func composeEnvironment(t *testing.T) []string {
+// composeVariables returns the environment map of the seasonpackarr service in the example file, as YAML values.
+func composeVariables(t *testing.T) map[string]any {
 	t.Helper()
 	contents, err := os.ReadFile(filepath.Join("../..", composeExampleFile))
 	require.NoError(t, err)
@@ -81,37 +80,35 @@ func composeEnvironment(t *testing.T) []string {
 	require.True(t, ok, "%s has no services", composeExampleFile)
 	service, ok := services["seasonpackarr"].(map[string]any)
 	require.True(t, ok, "%s has no seasonpackarr service", composeExampleFile)
-	// A file with each variable commented out has no environment map.
 	variables, _ := service["environment"].(map[string]any)
-	var environ []string
-	for name, value := range variables {
-		if value != nil {
-			environ = append(environ, fmt.Sprintf("%s=%v", name, value))
-		}
-	}
-	slices.Sort(environ)
-	return environ
+	return variables
 }
 
 // INSTALL.md (Docker): start the container once, then edit /config/config.yaml as in "First configuration". The
 // variables of the example file must not override those edits or a later edit of another setting.
 func TestComposeExample_KeepsEditedConfigFile(t *testing.T) {
 	// Compose rejects an empty environment map, so one variable stays active. It overrides no key of config.yaml.
-	require.Equal(t, []string{envPrefix + disableConfigFileEnv + "=false"}, composeEnvironment(t),
+	// An entry with no value counts too, because Compose then copies the variable from the shell.
+	variables := composeVariables(t)
+	require.Equal(t, map[string]any{envPrefix + disableConfigFileEnv: false}, variables,
 		"%s must set only %s; a variable of a setting overrides each edit of it in config.yaml",
 		composeExampleFile, envPrefix+disableConfigFileEnv)
+	var environ []string
+	for name, value := range variables {
+		environ = append(environ, fmt.Sprintf("%s=%v", name, value))
+	}
 
 	saveDir := t.TempDir()
 	edited := strings.NewReplacer(
 		`host: "127.0.0.1"`, `host: "qbittorrent"`,
 		`port: 8080`, `port: 8081`,
 		`password: "adminadmin"`, `password: "my-password"`,
-		`savePath: ""`, `savePath: "`+saveDir+`"`,
+		`savePath: ""`, `savePath: '`+saveDir+`'`, // single quotes keep the backslashes of a Windows path
 		`# smartMode: false`, `smartMode: true`,
 		`logLevel: "DEBUG"`, `logLevel: "INFO"`,
 	).Replace(defaultConfigFile)
 
-	cfg, err := loadWithFile(t, edited, composeEnvironment(t)...)
+	cfg, err := loadWithFile(t, edited, environ...)
 	require.NoError(t, err)
 
 	client := cfg.Clients["default"]
