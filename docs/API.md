@@ -110,7 +110,9 @@ body:
 {"statusCode": 210, "error": "release already in client"}
 ```
 
-A body that is not valid JSON gets `470`.
+A body that is not valid JSON gets `470`. The match and the import send an
+`ERROR` notification for it with no release name. The candidate check sends
+none.
 
 ## Status codes
 
@@ -142,6 +144,13 @@ successful match sends no notification. See
 | `470` | Could not decode the request | `ERROR` |
 | `471` | Could not get the client | `ERROR` |
 | `472` | Client not found in the config | `ERROR` |
+
+The `error` text of `440` names the cause of the first failed link, for
+example `permission denied`, or that the hardlink source and the import root
+are on different filesystems. Each failed link has its own
+`error creating hardlink` log line at `ERROR`. When no link works, the import
+removes each empty folder below the import root that it made, so no empty pack
+folder stays in the download folder of the client.
 
 The numbers `201` to `208` and `212` to `215` are retired. No endpoint returns
 them, and they get no new meaning.
@@ -177,8 +186,10 @@ A running episode download is a normal cause of `size_mismatch`. `missing`
 on each file usually shows that seasonpackarr and the client do not see the
 same paths. The torrent episode of such a file then shows
 `source_episode_not_found` in its own `torrent episode is not reusable` line.
-When no client episode file is left, the match returns `445`. A file that the
-client preallocated to its full size passes this check before its download
+When no client episode file is left, the match returns `445` with the error
+text `could not match episodes to files in pack: no client episode file is on
+disk with the declared size; check that seasonpackarr sees the client files at
+the paths that the client reports`. A file that the client preallocated to its full size passes this check before its download
 completes.
 
 ## Notifications and logs

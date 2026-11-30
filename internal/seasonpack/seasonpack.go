@@ -123,6 +123,9 @@ var (
 	ErrFileDetailRead = errors.New("could not read episode file details from torrent client")
 )
 
+// errNoSourceOnDiskHint is ErrNoSourceOnDisk with what the user must check, for the response and the notification.
+var errNoSourceOnDiskHint = fmt.Errorf("%w; check that seasonpackarr sees the client files at the paths that the client reports", ErrNoSourceOnDisk)
+
 // Torrent is the torrent of a match, in one of two forms. TorrentBytes and
 // TorrentFetch make it.
 type Torrent struct {

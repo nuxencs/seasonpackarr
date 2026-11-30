@@ -81,19 +81,22 @@ func TestBegin_ConnectionChangeResetsCooldowns(t *testing.T) {
 		"api key": func(f *sourceFixture) { f.settings.APIKey = "other-key"; f.prowlarr.apiKey = "other-key" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newSourceFixture(t)
-			f.prowlarr.respond = func(*http.Request) *http.Response { return cooldownResponse(http.StatusServiceUnavailable, "7200") }
-			f.indexers(t, discovery.KindSearch)
-			f.prowlarr.respond = nil
-			_, failures := f.indexers(t, discovery.KindSearch)
-			require.Equal(t, []discovery.Failure{{Reason: "Prowlarr cooldown is still active"}}, failures)
+			synctest.Test(t, func(t *testing.T) {
+				f := newSourceFixture(t)
+				f.prowlarr.respond = func(*http.Request) *http.Response { return cooldownResponse(http.StatusServiceUnavailable, "7200") }
+				f.indexers(t, discovery.KindSearch)
+				f.prowlarr.respond = nil
+				_, failures := f.indexers(t, discovery.KindSearch)
+				// The bubble starts at 2000-01-01 00:00:00 UTC, and Retry-After is two hours.
+				require.Equal(t, []discovery.Failure{{Reason: "Prowlarr cooldown is still active; usable again at 2000-01-01T02:00:00Z"}}, failures)
 
-			change(f)
-			ids, failures := f.indexers(t, discovery.KindSearch)
+				change(f)
+				ids, failures := f.indexers(t, discovery.KindSearch)
 
-			assert.Equal(t, []int{2, 1}, ids)
-			assert.Empty(t, failures)
-			assert.Equal(t, 2, f.requestCount())
+				assert.Equal(t, []int{2, 1}, ids)
+				assert.Empty(t, failures)
+				assert.Equal(t, 2, f.requestCount())
+			})
 		})
 	}
 }

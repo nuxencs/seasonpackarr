@@ -307,30 +307,33 @@ func TestFeed_CooldownKeepsFeedState(t *testing.T) {
 // TestFeed_CooldownSharedWithSearch covers the feed part of the cooldown rule:
 // a cooldown from a feed page applies to a search run, and the reverse.
 func TestFeed_CooldownSharedWithSearch(t *testing.T) {
-	const inCooldown = "indexer cooldown or Retry-After deadline has not elapsed"
+	// The bubble starts at 2000-01-01 00:00:00 UTC, and Retry-After is two hours.
+	const inCooldown = "indexer cooldown or Retry-After deadline has not elapsed; usable again at 2000-01-01T02:00:00Z"
 	for name, kinds := range map[string][2]discovery.Kind{
 		"feed then search": {discovery.KindRSS, discovery.KindSearch},
 		"search then feed": {discovery.KindSearch, discovery.KindRSS},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newSourceFixture(t)
-			f.prowlarr.listings = map[int][]string{1: {"Show.S01"}}
-			f.prowlarr.respond = at("/1/api", func() *http.Response { return cooldownResponse(http.StatusTooManyRequests, "7200") })
-			run := f.begin(t, kinds[0])
-			indexer := usableIndexers(t, run)[1]
-			if kinds[0] == discovery.KindRSS {
-				assert.Empty(t, titles(run.Feed(t.Context(), indexer, accept("Show.S01"))))
-			} else {
-				assert.Empty(t, titles(run.Search(t.Context(), indexer, showQuery)))
-			}
-			run.End()
-			require.Len(t, run.Failures(), 1)
+			synctest.Test(t, func(t *testing.T) {
+				f := newSourceFixture(t)
+				f.prowlarr.listings = map[int][]string{1: {"Show.S01"}}
+				f.prowlarr.respond = at("/1/api", func() *http.Response { return cooldownResponse(http.StatusTooManyRequests, "7200") })
+				run := f.begin(t, kinds[0])
+				indexer := usableIndexers(t, run)[1]
+				if kinds[0] == discovery.KindRSS {
+					assert.Empty(t, titles(run.Feed(t.Context(), indexer, accept("Show.S01"))))
+				} else {
+					assert.Empty(t, titles(run.Search(t.Context(), indexer, showQuery)))
+				}
+				run.End()
+				require.Len(t, run.Failures(), 1)
 
-			ids, failures := f.indexers(t, kinds[1])
-			usable := map[discovery.Kind][]int{discovery.KindSearch: {2}, discovery.KindRSS: {3}}
-			assert.Equal(t, usable[kinds[1]], ids, "the other indexers must stay usable")
-			assert.Equal(t, []discovery.Failure{{IndexerID: 1, Reason: inCooldown}}, failures)
-			assert.Len(t, f.requestsTo("/1/api"), 1)
+				ids, failures := f.indexers(t, kinds[1])
+				usable := map[discovery.Kind][]int{discovery.KindSearch: {2}, discovery.KindRSS: {3}}
+				assert.Equal(t, usable[kinds[1]], ids, "the other indexers must stay usable")
+				assert.Equal(t, []discovery.Failure{{IndexerID: 1, Reason: inCooldown}}, failures)
+				assert.Len(t, f.requestsTo("/1/api"), 1)
+			})
 		})
 	}
 }

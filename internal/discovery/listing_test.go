@@ -52,6 +52,26 @@ func TestListingTorrent_DownloadsOnce(t *testing.T) {
 	})
 }
 
+// TestListingTorrent_RedirectNamesTheFix: an indexer with the Prowlarr setting "Redirect" or "Prefer Magnet URL"
+// answers each download with a redirect to the tracker or to a magnet link. The error must name the fix and must not
+// show the location, which can hold a passkey.
+func TestListingTorrent_RedirectNamesTheFix(t *testing.T) {
+	f := newSourceFixture(t)
+	f.prowlarr.listings = map[int][]string{2: {"Show.S01.1080p.WEB-DL-GRP"}}
+	f.prowlarr.respond = atTitle("Show.S01.1080p.WEB-DL-GRP", func() *http.Response {
+		resp := response(http.StatusMovedPermanently, "")
+		resp.Header.Set("Location", "https://tracker.invalid/download.php?id=1&passkey=secret")
+		return resp
+	})
+	run := f.begin(t, discovery.KindSearch)
+
+	_, err := firstListing(t, run).Torrent(t.Context())
+
+	require.ErrorIs(t, err, discovery.ErrDownload)
+	assert.EqualError(t, err, "Prowlarr returned HTTP 301, a redirect to the tracker or a magnet link; "+
+		"disable Redirect and Prefer Magnet URL for indexer 2 in Prowlarr")
+}
+
 func singleFileTorrent(name string) []byte {
 	return torrentBytes(metainfo.Info{Name: name + ".mkv", PieceLength: 16384, Length: 1})
 }

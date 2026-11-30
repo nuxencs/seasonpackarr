@@ -108,13 +108,14 @@ func (c *call) buildPlan(ctx context.Context, torrent Torrent) (importPlan, []re
 	var (
 		parsed  parsedTorrent
 		sources []release.EpisodeFile
+		readErr error
 	)
 	if torrent.fetch == nil {
 		if parsed, outcome = parseTorrent(torrent.bytes); outcome.Err != nil {
 			return importPlan{}, nil, outcome
 		}
 		// readSources logged each failed read. See TorrentBytes for the reason to continue.
-		sources, _ = c.readSources(ctx, candidates)
+		sources, readErr = c.readSources(ctx, candidates)
 	} else if sources, parsed, outcome = c.fetchTorrent(ctx, candidates, torrent.fetch); outcome.Err != nil {
 		return importPlan{}, nil, outcome
 	}
@@ -152,6 +153,9 @@ func (c *call) buildPlan(ctx context.Context, torrent Torrent) (importPlan, []re
 	}
 	coverage := plan.coverage()
 	switch {
+	case len(sources) == 0 && readErr == nil:
+		// Each file read worked, so no file is on disk. Most often seasonpackarr does not see the client paths.
+		return importPlan{}, matchResult.Unmatched, outcomeOfError(domain.StatusFailedMatchToTorrentEps, errNoSourceOnDiskHint).withCoverage(coverage)
 	case len(links) == 0:
 		return importPlan{}, matchResult.Unmatched, outcomeOf(domain.StatusFailedMatchToTorrentEps).withCoverage(coverage)
 	case !coverage.meetsThreshold(c.cfg):

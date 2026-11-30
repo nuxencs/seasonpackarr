@@ -52,6 +52,16 @@ Current comparison logic checks:
 - a link between two filesystems fails. The placement module wraps the error
   with `placement.ErrDifferentFilesystems`, so the error text says that the
   hardlink source and the import root are on different filesystems
+- the outcome of status `440` holds the error of the first failed link, so
+  the response and the notification name the cause
+- `Link` records each folder below the import root that its own `Mkdir` call
+  made. A folder from before the call is not recorded. After a call with no
+  `Linked` outcome, it removes the recorded folders, children first, with
+  `os.Root.Remove`, which removes only an empty folder. It never removes the
+  import root. After a call with a link, each folder stays, because the client
+  download uses it. `os.Root.MkdirAll` still runs after the `Mkdir` calls,
+  because `Mkdir` gives "exists" for a symlink and does not check where it
+  points
 - the on-disk rule is size-only. A file that the client preallocated to its
   full size passes, and the data check of the client during the import finds
   the missing pieces

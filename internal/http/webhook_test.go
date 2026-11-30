@@ -242,6 +242,25 @@ func TestMatchEndpoint_RejectsPackWhenNoSourceIsOnDisk(t *testing.T) {
 	}
 }
 
+// TestMatchEndpoint_NamesMissingFilesWhenPathsDiffer: the most common Docker mistake is that seasonpackarr does not
+// see the client files at the paths that the client reports. The response and the ERROR notification must say that
+// no client file is on disk, and not give the text of a pack with no reusable episode.
+func TestMatchEndpoint_NamesMissingFilesWhenPathsDiffer(t *testing.T) {
+	f := newProcessorHTTPFixture(t, fixtureOptions{packEpisodes: 2, clientEpisodes: 2})
+	f.torrentClient.SavePath = filepath.Join(t.TempDir(), "data", "torrents", "tv")
+
+	res := f.postJSON(t, "/api/match", f.packPayload())
+
+	require.Equal(t, domain.StatusFailedMatchToTorrentEps.Code(), res.Code, res.Body.String())
+	var body struct{ Error string }
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &body))
+	assert.Contains(t, body.Error, seasonpack.ErrNoSourceOnDisk.Error())
+	assert.Contains(t, body.Error, "paths that the client reports")
+	notes := f.sentNotifications(t)
+	require.Len(t, notes, 1)
+	assert.ErrorIs(t, notes[0].payload.Error, seasonpack.ErrNoSourceOnDisk)
+}
+
 // TestMatchEndpoint_SmartModeCountsOnlySourcesOnDisk: the client lists each
 // episode of the pack, but only half of the files are on disk.
 func TestMatchEndpoint_SmartModeCountsOnlySourcesOnDisk(t *testing.T) {
@@ -465,6 +484,27 @@ func TestMatchEndpoint_NotifiesRejectionsAndErrors(t *testing.T) {
 			assert.Error(t, sent[0].payload.Error)
 		})
 	}
+}
+
+// TestEndpoints_NotifyRequestThatIsNotValidJSON: docs/API.md gives 470 the level ERROR. A release name with a double
+// quote in the autobrr template breaks the JSON of each announce, so the match and the import must notify. The
+// candidate check sends no notifications.
+func TestEndpoints_NotifyRequestThatIsNotValidJSON(t *testing.T) {
+	f := newProcessorHTTPFixture(t, fixtureOptions{packEpisodes: 2, clientEpisodes: 2})
+	body := []byte(`{"name":"Show "Quoted" S01 1080p WEB-DL H 264-RlsGrp","torrent":"","clientname":"default"}`)
+
+	for _, path := range []string{"/api/candidate", "/api/match", "/api/import"} {
+		res := f.postRaw(t, path, body, processorTestToken)
+		require.Equal(t, domain.StatusDecodingError.Code(), res.Code, res.Body.String())
+	}
+
+	var actions []string
+	for _, sent := range f.sentNotifications(t) {
+		actions = append(actions, sent.payload.Action)
+		assert.Equal(t, domain.StatusDecodingError, sent.statusCode)
+		assert.ErrorContains(t, sent.payload.Error, "invalid character")
+	}
+	assert.ElementsMatch(t, []string{"Match", "Import"}, actions)
 }
 
 func TestEndpoints_ImportReusesAcceptedPlan(t *testing.T) {

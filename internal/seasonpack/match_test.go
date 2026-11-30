@@ -104,7 +104,9 @@ func TestMatch_RejectsPackWhenNoSourceIsOnDisk(t *testing.T) {
 	outcome := f.processor.Match(t.Context(), f.defaultClient(t), pack.name, TorrentBytes(pack.torrent))
 
 	require.Equal(t, domain.StatusFailedMatchToTorrentEps, outcome.Status)
-	require.EqualError(t, outcome.Err, domain.StatusFailedMatchToTorrentEps.String())
+	require.EqualError(t, outcome.Err, domain.StatusFailedMatchToTorrentEps.String()+": "+ErrNoSourceOnDisk.Error()+
+		"; check that seasonpackarr sees the client files at the paths that the client reports")
+	require.ErrorIs(t, outcome.Err, ErrNoSourceOnDisk)
 	require.Equal(t, Rejected, outcome.Class())
 	require.Equal(t, &Coverage{Reusable: 0, Total: 2}, outcome.Coverage)
 	dropped := f.log.Events(t).RequireField(t, "client episode file is not reusable", "source", pack.source(1))
