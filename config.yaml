@@ -213,6 +213,7 @@ clients:
 
 # seasonpackarr logs file
 # If not defined, logs to stdout
+# A relative path is relative to the directory of config.yaml, for example "logs/seasonpackarr.log"
 # Make sure to use forward slashes and include the filename with extension. eg: "logs/seasonpackarr.log", "C:/seasonpackarr/logs/seasonpackarr.log"
 #
 # Optional

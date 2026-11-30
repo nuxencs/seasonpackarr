@@ -8,12 +8,16 @@ This page lists every setting and explains the settings that need a decision. Fo
 
 ## Config file location
 
-`seasonpackarr start --config <dir>` uses `<dir>/config.yaml` and creates it when it is missing. Docker and the systemd
-service always pass `--config`. Without `--config`, seasonpackarr uses the first file it finds:
+`seasonpackarr start --config <dir>` uses `<dir>/config.yaml` and creates it when it is missing. `--config` takes the
+directory, not the path of `config.yaml`. A path that names a file, such as `--config /etc/seasonpackarr/config.yaml`,
+stops the start. Docker and the systemd service always pass `--config`. Without `--config`, seasonpackarr uses the first
+file it finds:
 
 1. `./config.yaml`
 2. `~/.config/seasonpackarr/config.yaml`
 3. `~/.seasonpackarr/config.yaml`
+
+When none of these files exists, the start stops. The error names the paths that seasonpackarr searched.
 
 In Docker, the working directory is `/config`, so a command that you run with `docker exec` finds `/config/config.yaml`.
 
@@ -484,7 +488,7 @@ With no destination, it sends no notifications.
 | --- | --- | --- |
 | `notifications.discord` | empty | Discord webhook URL. Notifications to it are Discord embeds. |
 | `notifications.shoutrrr` | `[]` | List of [Shoutrrr URLs](https://shoutrrr.nickfedor.com/latest/services/overview/), for example Gotify, ntfy, Pushover, or Telegram. |
-| `notifications.notificationLevel` | `["MATCH", "ERROR"]` | Which events to send. The level applies to all destinations. |
+| `notifications.notificationLevel` | `["MATCH", "ERROR"]` | Which events to send. The level applies to all destinations. Letter case does not matter. An unknown level stops the load. |
 
 - `MATCH`: an accepted season pack. The import sends one notification for each accepted pack. A successful match sends none.
 - `INFO`: a rejected season pack from a match or an import. The candidate check sends no notifications.
@@ -535,8 +539,8 @@ The `search` settings connect seasonpackarr to Prowlarr for RSS monitoring and s
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `logLevel` | `"DEBUG"` | `"ERROR"`, `"WARN"`, `"INFO"`, `"DEBUG"`, or `"TRACE"`. |
-| `logPath` | empty | Log file. When empty, seasonpackarr logs to stdout. Use forward slashes and include the file name, for example `logs/seasonpackarr.log`. |
+| `logLevel` | `"DEBUG"` | `"ERROR"`, `"WARN"`, `"INFO"`, `"DEBUG"`, or `"TRACE"`. Letter case does not matter. An empty value gives the default. Another value stops the load. |
+| `logPath` | empty | Log file. When empty, seasonpackarr logs to stdout. Use forward slashes and include the file name, for example `logs/seasonpackarr.log`. A relative path is relative to the directory of `config.yaml`. With `SEASONPACKARR__DISABLE_CONFIG_FILE=true`, it is relative to the `--config` directory, or to the working directory when there is no `--config`. |
 | `logMaxSize` | `50` | Maximum log file size in megabytes. At least `1`. |
 | `logMaxBackups` | `3` | Number of old log files to keep. At least `0`. `0` keeps all old log files. |
 
@@ -559,8 +563,11 @@ sets `host`. On other systems, write the names in upper case, as this guide show
   comma-separated list, for example `MATCH,ERROR`, and `SEASONPACKARR__NOTIFICATIONS_SHOUTRRR` as a list separated by
   spaces, for example `"gotify://gotify.example.com/<token> ntfy://ntfy.sh/<topic>"`. Shoutrrr URLs use whitespace, not
   commas, because a URL can hold commas, for example Telegram `chats=a,b`.
-- Clients: `SEASONPACKARR__CLIENTS_<NAME>_<SETTING>`. `<NAME>` is the client name in upper case. The client name
-  becomes lower case. In these variables, a client name cannot contain an underscore.
+- Clients: `SEASONPACKARR__CLIENTS_<NAME>_<SETTING>`. `<NAME>` is the client name in upper case. The variable sets
+  the client of `config.yaml` whose name is the same without letter case, so `SEASONPACKARR__CLIENTS_QBIT_PASSWORD`
+  sets the password of a client named `Qbit`. When no client has the name, the variable adds a client with the name in
+  lower case. When two client names differ only in letter case, the variable stops the load. In these variables, a
+  client name cannot contain an underscore.
   - Connection: `SEASONPACKARR__CLIENTS_<NAME>_TYPE`, `SEASONPACKARR__CLIENTS_<NAME>_HOST`,
     `SEASONPACKARR__CLIENTS_<NAME>_PORT`, `SEASONPACKARR__CLIENTS_<NAME>_USERNAME`,
     `SEASONPACKARR__CLIENTS_<NAME>_PASSWORD`, `SEASONPACKARR__CLIENTS_<NAME>_APIKEY`.
@@ -604,6 +611,11 @@ The error names the setting or the variable. It does not show the value, because
   qBittorrent and Transmission, a `host` that does not parse as a URL, a URL with no host name such as
   `http://:8080`, or a port in `host` outside `1` to `65535` with no `port` setting stops the load. The error names
   the client, but it does not show the `host`, because a path or user info in it can be a secret.
+- `logLevel` must be `ERROR`, `WARN`, `INFO`, `DEBUG`, or `TRACE`, and each entry of `notifications.notificationLevel`
+  must be `MATCH`, `INFO`, or `ERROR`. Letter case does not matter, so `warn` is `WARN`. Another value, such as
+  `WARNING` or one text `"MATCH,ERROR"` in place of a list, stops the load.
+- When one of `search.prowlarrURL`, `search.apiKey`, and a positive `search.rssInterval` is set, `search.prowlarrURL`
+  and `search.apiKey` are both required. The error names the missing key.
 
 The commands that call the running service, such as `candidate` and `setup filter`, read only the host, the API token,
 and the client names. A bad server-only variable, for example `SEASONPACKARR__SMART_MODE=yes`, does not stop them.

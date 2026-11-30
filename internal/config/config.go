@@ -246,6 +246,7 @@ clients:
 
 # seasonpackarr logs file
 # If not defined, logs to stdout
+# A relative path is relative to the directory of config.yaml, for example "logs/seasonpackarr.log"
 # Make sure to use forward slashes and include the filename with extension. eg: "logs/seasonpackarr.log", "C:/seasonpackarr/logs/seasonpackarr.log"
 #
 # Optional
@@ -470,6 +471,8 @@ const (
 	deprecatedMetadataKey           = "metadata"
 	deprecatedMetadataTVDBAPIKeyEnv = "SEASONPACKARR__METADATA_TVDB_API_KEY"
 	deprecatedMetadataTVDBPINEnv    = "SEASONPACKARR__METADATA_TVDB_PIN"
+	// upgradeGuideHint names the guide with the migration steps. The README only links to it.
+	upgradeGuideHint = "see the upgrade guide (docs/UPGRADE-v1.md)"
 )
 
 // validateDeprecatedConfigInputs hard-fails when removed config keys or env vars
@@ -479,24 +482,24 @@ const (
 // per-client import policy.
 func validateDeprecatedConfigInputs(k *koanf.Koanf, env environment) error {
 	if k != nil && k.Exists(deprecatedParseTorrentFileKey) {
-		return fmt.Errorf("deprecated config detected: %s was removed; torrent parsing is always enabled now - remove the key, add the new per-client import section (see the example config / README) and update your autobrr filter to use a single Webhook action",
-			deprecatedParseTorrentFileKey)
+		return fmt.Errorf("deprecated config detected: %s was removed; torrent parsing is always enabled now - remove the key, add the new per-client import section, and update the autobrr filter; %s",
+			deprecatedParseTorrentFileKey, upgradeGuideHint)
 	}
 
 	if _, ok := env.lookup(deprecatedParseTorrentFileEnv); ok {
-		return fmt.Errorf("deprecated environment variable detected: %s was removed; torrent parsing is always enabled now - remove this env var, add the new per-client import section (see the example config / README) and update your autobrr filter to use a single Webhook action",
-			deprecatedParseTorrentFileEnv)
+		return fmt.Errorf("deprecated environment variable detected: %s was removed; torrent parsing is always enabled now - remove this variable, add the new per-client import section, and update the autobrr filter; %s",
+			deprecatedParseTorrentFileEnv, upgradeGuideHint)
 	}
 
 	if k != nil && k.Exists(deprecatedMetadataKey) {
-		return fmt.Errorf("deprecated config detected: %s was removed; smart mode now uses the actual torrent sent to /api/match - remove the metadata block and update the autobrr external filters as described in the README",
-			deprecatedMetadataKey)
+		return fmt.Errorf("deprecated config detected: %s was removed; smart mode now uses the actual torrent sent to /api/match - remove the metadata block and update the autobrr filter; %s",
+			deprecatedMetadataKey, upgradeGuideHint)
 	}
 
 	for _, envKey := range []string{deprecatedMetadataTVDBAPIKeyEnv, deprecatedMetadataTVDBPINEnv} {
 		if _, ok := env.lookup(envKey); ok {
-			return fmt.Errorf("deprecated environment variable detected: %s was removed; smart mode now uses the actual torrent sent to /api/match - remove this variable and update the autobrr external filters as described in the README",
-				envKey)
+			return fmt.Errorf("deprecated environment variable detected: %s was removed; smart mode now uses the actual torrent sent to /api/match - remove this variable and update the autobrr filter; %s",
+				envKey, upgradeGuideHint)
 		}
 	}
 
@@ -504,16 +507,16 @@ func validateDeprecatedConfigInputs(k *koanf.Koanf, env environment) error {
 		for _, clientName := range k.MapKeys("clients") {
 			clientPreImportPathKey := fmt.Sprintf("clients.%s.%s", clientName, deprecatedPreImportPathKey)
 			if k.Exists(clientPreImportPathKey) {
-				return fmt.Errorf("deprecated config detected: %s was removed; use import.savePath or import.category as the final destination instead",
-					clientPreImportPathKey)
+				return fmt.Errorf("deprecated config detected: %s was removed; use import.savePath or import.category as the final destination instead; %s",
+					clientPreImportPathKey, upgradeGuideHint)
 			}
 		}
 	}
 
 	for variable := range env.variables() {
 		if strings.HasPrefix(variable.folded, envPrefix+"CLIENTS_") && strings.HasSuffix(variable.folded, "_"+deprecatedPreImportPathEnv) {
-			return fmt.Errorf("deprecated environment variable detected: %s was removed; use the import save path/category environment variables instead",
-				variable.name)
+			return fmt.Errorf("deprecated environment variable detected: %s was removed; use the import save path or category variables instead; %s",
+				variable.name, upgradeGuideHint)
 		}
 	}
 
@@ -658,6 +661,15 @@ func unknownConfigKeys(fileK *koanf.Koanf) ([]string, error) {
 
 // normalizeConfig runs after the file and the environment are merged, so both sources get the same result.
 func normalizeConfig(cfg *domain.Config) {
+	cfg.LogLevel = strings.ToUpper(cfg.LogLevel)
+	// zerolog parses "" as a level above PANIC, so an empty logLevel would hide every event.
+	if cfg.LogLevel == "" {
+		cfg.LogLevel = configDefaults.LogLevel
+	}
+	// The sender matches the levels in upper case, as the example config writes them.
+	for i, level := range cfg.Notifications.NotificationLevel {
+		cfg.Notifications.NotificationLevel[i] = strings.ToUpper(level)
+	}
 	for _, client := range cfg.Clients {
 		if client != nil {
 			client.Import.ContentLayout = strings.ToLower(client.Import.ContentLayout)
@@ -681,6 +693,9 @@ func cleanSourceFolders(folders []string) []string {
 	return cleaned
 }
 
+// logLevels are the levels of the example config. zerolog parses more, but gives DEBUG for a level that it does not know.
+var logLevels = []string{"ERROR", "WARN", "INFO", "DEBUG", "TRACE"}
+
 // validateConfig runs after the merge, so its range rules cover the file and the environment.
 func validateConfig(cfg domain.Config) error {
 	if cfg.Port < 1 || cfg.Port > 65535 {
@@ -691,6 +706,9 @@ func validateConfig(cfg domain.Config) error {
 	}
 	if cfg.LogMaxBackups < 0 {
 		return errors.New("logMaxBackups (SEASONPACKARR__LOG_MAX_BACKUPS) must be at least 0; 0 keeps all old log files")
+	}
+	if !slices.Contains(logLevels, cfg.LogLevel) {
+		return errors.New("logLevel (SEASONPACKARR__LOG_LEVEL) must be ERROR, WARN, INFO, DEBUG, or TRACE")
 	}
 	// The negated form also rejects NaN, which every comparison fails.
 	if !(cfg.SmartModeThreshold > 0 && cfg.SmartModeThreshold <= 1) {
@@ -719,6 +737,12 @@ func validateConfig(cfg domain.Config) error {
 // validateNotifications names an invalid Shoutrrr URL by its list position and
 // scheme only, because the URL can hold a token.
 func validateNotifications(notifications domain.Notifications) error {
+	for _, level := range notifications.NotificationLevel {
+		// An unknown level matches no event, so the service would send no notification for it.
+		if _, ok := domain.NotificationStatusMap[level]; !ok {
+			return errors.New("notifications.notificationLevel (SEASONPACKARR__NOTIFICATIONS_NOTIFICATION_LEVEL) has an unknown level; use a list of MATCH, INFO, and ERROR")
+		}
+	}
 	for i, rawURL := range notifications.Shoutrrr {
 		if err := shoutrrrurl.Validate(rawURL); err != nil {
 			return fmt.Errorf("notifications.%s: invalid Shoutrrr URL: %w", shoutrrrurl.Name(i, rawURL), err)

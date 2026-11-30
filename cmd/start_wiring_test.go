@@ -343,6 +343,62 @@ notifications:
 	}
 }
 
+// Many services take the config file in --config. start takes its directory, so the path of config.yaml must give an
+// error that says so, and it must create no directory named config.yaml.
+func TestStartCommand_ConfigFlagWithFilePathNamesTheDirectoryRule(t *testing.T) {
+	for name, exists := range map[string]bool{"existing config.yaml": true, "new config.yaml": false} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			configFile := filepath.Join(dir, "config.yaml")
+			if exists {
+				writeConfig(t, dir, "clients: {}\n")
+			}
+
+			run := launchStart(t, configFile, 0, []string{"HOME=" + t.TempDir()})
+
+			require.Equal(t, 1, run.wait(t), run.stderr)
+			assert.Contains(t, run.stderr, "--config takes the directory of config.yaml, for example --config "+dir)
+			assert.NotContains(t, run.stderr, "mkdir")
+			if exists {
+				assert.FileExists(t, configFile)
+			} else {
+				assert.NoFileExists(t, configFile)
+				assert.NoDirExists(t, configFile)
+			}
+		})
+	}
+}
+
+// A binary user who runs start before a config exists must learn where start searched and that --config creates the file.
+func TestStartCommand_WithoutConfigFileNamesSearchedPathsAndConfigFlag(t *testing.T) {
+	home := t.TempDir()
+	t.Chdir(t.TempDir())
+
+	run := launchStart(t, "", 0, []string{"HOME=" + home})
+
+	require.Equal(t, 1, run.wait(t), run.stderr)
+	assert.Contains(t, run.stderr, "searched ./config.yaml, "+home+"/.config/seasonpackarr/config.yaml, "+home+"/.seasonpackarr/config.yaml;")
+	assert.Contains(t, run.stderr, `run "seasonpackarr start --config <directory>" to create config.yaml in that directory`)
+}
+
+// The systemd unit runs start with --config and the working directory "/", so a relative logPath such as the example
+// "logs/seasonpackarr.log" must resolve beside config.yaml, as the database does.
+func TestStartCommand_WritesRelativeLogPathBesideConfig(t *testing.T) {
+	configDir, workDir := t.TempDir(), t.TempDir()
+	t.Chdir(workDir)
+	port := reservePort(t)
+	writeConfig(t, configDir, newStartConfig(port, startTestToken, "logs/seasonpackarr.log", "  {}\n"))
+
+	run := runStart(t, configDir, port)
+	run.cancel()
+	require.Equal(t, 0, run.wait(t), run.stderr)
+
+	assert.True(t, hasLogEvent(t, filepath.Join(configDir, "logs", "seasonpackarr.log"), func(event logEvent) bool {
+		return event.Message == "Starting seasonpackarr"
+	}), "the log file beside config.yaml has no start line")
+	assert.NoDirExists(t, filepath.Join(workDir, "logs"))
+}
+
 func TestStartCommand_ServesAuthenticatedEndpoint(t *testing.T) {
 	dir := t.TempDir()
 	port := reservePort(t)

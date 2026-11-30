@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -52,6 +53,11 @@ func newStartCommand(environ []string) *cobra.Command {
 				return err
 			}
 			snapshot := cfg.Snapshot()
+			configDir := cmp.Or(snapshot.ConfigPath, configPath)
+			// A relative logPath goes beside config.yaml, as the database does. The systemd unit runs in "/".
+			if snapshot.LogPath != "" && !filepath.IsAbs(snapshot.LogPath) && configDir != "" {
+				snapshot.LogPath = filepath.Join(configDir, snapshot.LogPath)
+			}
 
 			// init new logger
 			log := logger.New(&snapshot)
@@ -78,7 +84,7 @@ func newStartCommand(environ []string) *cobra.Command {
 			// init notification sender
 			noti := notification.NewSender(log, cfg)
 
-			path, err := state.Path(cmp.Or(snapshot.ConfigPath, configPath), func(key string) string { return getenv(environ, key) })
+			path, err := state.Path(configDir, func(key string) string { return getenv(environ, key) })
 			if err != nil {
 				return err
 			}
