@@ -66,6 +66,15 @@ Category-only policy sends the category without `savepath` or `autoTMM`, so
 qBittorrent keeps its own path-selection and automatic-management behavior.
 Before creating hardlinks, seasonpackarr reads the same global Auto TMM and
 manual category-path preferences to select the destination qBittorrent will use.
+For a category without its own save path, it follows `categorySavePath` of
+qBittorrent: each run of the characters `:?"*<>|` in the name becomes one
+space, and a subcategory `parent/child` goes below the path of its parent only
+from qBittorrent 5.0 with subcategories on, and always from 5.2 (WebAPI 2.15).
+In other cases, the folder is `<default save path>/parent/child`. seasonpackarr reads
+the WebAPI version only when an ancestor category has its own save path,
+because only then do the two rules give different folders.
+`TestQbitDaemon_ImportDestinationMatchesCategoryPath` checks this against each
+supported version.
 An explicit save or download path also sends the resolved final save path,
 which opts that torrent out of Auto TMM.
 

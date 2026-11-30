@@ -53,6 +53,19 @@ type qbitAPI interface {
 // versions ignore the tag filter of torrents/info and return every torrent.
 var qbitTagFilterVersion = semver.MustParse("2.8.4")
 
+var (
+	// qbitParentCategoryPathVersion is the WebAPI version of qBittorrent 5.0.
+	// From it, the implicit path of a subcategory follows its parent category
+	// when subcategories are on. Older versions always use <default>/<full name>.
+	qbitParentCategoryPathVersion = semver.MustParse("2.11.0")
+	// qbitAlwaysSubcategoriesVersion is the WebAPI version of qBittorrent 5.2,
+	// which always uses subcategories and no longer reports use_subcategories.
+	qbitAlwaysSubcategoriesVersion = semver.MustParse("2.15.0")
+	// qbitInvalidPathChars are the characters that qBittorrent replaces with one
+	// space in an implicit category path (Utils::Fs::toValidPath).
+	qbitInvalidPathChars = regexp.MustCompile(`[:?"*<>|]+`)
+)
+
 type qbitClient struct {
 	c      qbitAPI
 	policy domain.ImportPolicy
@@ -494,7 +507,7 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 			actualPath = defaultSavePath
 		} else {
 			var err error
-			actualPath, err = q.resolveCategorySavePath(ctx, q.policy.Category, categories)
+			actualPath, err = q.resolveCategorySavePath(ctx, q.policy.Category, categories, preferences)
 			if err != nil {
 				return placement.Destination{}, err
 			}
@@ -522,7 +535,10 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 	return placement.PackFolderDestination(root), nil
 }
 
-func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName string, categories map[string]qbittorrent.Category) (string, error) {
+// resolveCategorySavePath returns the save path that qBittorrent gives a
+// torrent of the category under Auto TMM. It follows Session::categorySavePath
+// of each supported version, so the hardlinks go where qBittorrent looks.
+func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName string, categories map[string]qbittorrent.Category, preferences qbittorrent.AppPreferences) (string, error) {
 	defaultSavePath := func() (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -535,6 +551,26 @@ func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName s
 			return "", err
 		}
 		return path, nil
+	}
+
+	// The parent walk changes the path only below an ancestor with its own
+	// save path, so only then does the version need a read.
+	followParent := false
+	if strings.TrimSpace(categories[categoryName].SavePath) == "" {
+		for name := categoryName; ; {
+			parent, _, found := strings.CutLast(name, "/")
+			if !found {
+				break
+			}
+			if strings.TrimSpace(categories[parent].SavePath) != "" {
+				var err error
+				if followParent, err = q.followsParentCategory(preferences); err != nil {
+					return "", err
+				}
+				break
+			}
+			name = parent
+		}
 	}
 
 	var resolve func(string) (string, error)
@@ -556,19 +592,40 @@ func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName s
 		}
 
 		parent, child := "", name
-		if separator := strings.LastIndex(name, "/"); separator >= 0 {
-			parent = name[:separator]
-			child = name[separator+1:]
+		if followParent {
+			if before, after, found := strings.CutLast(name, "/"); found {
+				parent, child = before, after
+			}
 		}
 
 		basePath, err := resolve(parent)
 		if err != nil {
 			return "", err
 		}
-		return filepath.Join(basePath, child), nil
+		return filepath.Join(basePath, qbitInvalidPathChars.ReplaceAllString(child, " ")), nil
 	}
 
 	return resolve(categoryName)
+}
+
+// followsParentCategory reports whether qBittorrent builds the implicit path of
+// a subcategory below the path of its parent category.
+func (q *qbitClient) followsParentCategory(preferences qbittorrent.AppPreferences) (bool, error) {
+	atLeast := func(version *semver.Version) (bool, error) {
+		ok, err := q.c.RequiresMinVersion(version)
+		if err != nil && !errors.Is(err, qbittorrent.ErrUnsupportedVersion) {
+			return false, importErr(ImportStageConfig, errtrace.WithStack(fmt.Errorf("could not read qbittorrent WebAPI version: %w", err)))
+		}
+		return ok, nil
+	}
+	always, err := atLeast(qbitAlwaysSubcategoriesVersion)
+	if err != nil || always {
+		return always, err
+	}
+	if !preferences.UseSubcategories {
+		return false, nil
+	}
+	return atLeast(qbitParentCategoryPathVersion)
 }
 
 // Import adds the parsed season pack to qBittorrent and returns without waiting
