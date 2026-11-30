@@ -179,6 +179,23 @@ func TestSeasonPackCompare(t *testing.T) {
 			want:     OtherReleaseVariant,
 			mismatch: Mismatch{Field: MismatchHDR, Want: []string{"DV"}, Got: []string{"DV", "HDR"}},
 		},
+		{
+			name:     "season pack with a part subtitle",
+			other:    func(r *rls.Release) { r.Episode, r.Subtitle = 0, "Part 1" },
+			want:     OtherReleaseVariant,
+			mismatch: Mismatch{Field: MismatchSubtitle, Want: "", Got: "Part 1"},
+		},
+		{
+			name:     "season pack with another part subtitle",
+			pack:     func(r *rls.Release) { r.Subtitle = "Part 2" },
+			other:    func(r *rls.Release) { r.Episode, r.Subtitle = 0, "Part 1" },
+			want:     OtherReleaseVariant,
+			mismatch: Mismatch{Field: MismatchSubtitle, Want: "Part 2", Got: "Part 1"},
+		},
+		{name: "season pack with the same part subtitle", pack: func(r *rls.Release) { r.Subtitle = "Vol 1" }, other: func(r *rls.Release) { r.Episode, r.Subtitle = 0, "VOL 1" }, want: SamePack},
+		// rls reads the episode title of an episode as its subtitle, so the subtitle of an episode is no part.
+		{name: "episode title", other: func(r *rls.Release) { r.Type, r.Subtitle = rls.Episode, "Pilot" }, want: Compatible},
+		{name: "episode of a part", pack: func(r *rls.Release) { r.Subtitle = "Part 1" }, other: func(r *rls.Release) { r.Type = rls.Episode }, want: Compatible},
 		{name: "codec and audio are not part of the release variant", other: func(r *rls.Release) { r.Codec, r.Audio = []string{"x265"}, []string{"FLAC"} }, want: Compatible},
 	}
 	for _, tt := range tests {

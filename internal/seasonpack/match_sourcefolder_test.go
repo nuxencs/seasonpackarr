@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/nuxencs/seasonpackarr/internal/domain"
+	"github.com/nuxencs/seasonpackarr/internal/torrentclient/torrentclienttest"
+	"github.com/nuxencs/seasonpackarr/internal/torrents"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -117,4 +119,128 @@ func TestMatch_FetchesTorrentForSourceFolderFile(t *testing.T) {
 	require.NoError(t, outcome.Err)
 	assert.Equal(t, &Coverage{Reusable: 1, Total: 1}, outcome.Coverage)
 	assert.Zero(t, pack.client.FileBatchCalls, "a client with no torrent candidate needs no file-detail read")
+}
+
+// matchFolderFile scans a source folder that holds one file with fileName, and matches the pack with two episodes.
+func matchFolderFile(t *testing.T, packName, fileName string, cfg domain.Config) Outcome {
+	t.Helper()
+	torrentBytes, err := torrents.TorrentFromRls(packName, 2)
+	require.NoError(t, err)
+	folder := t.TempDir()
+	path := filepath.Join(folder, "Show (2022)", "Season 01", fileName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	writeEpisode(t, path)
+	cfg = withSourceFolders(cfg, folder)
+	f := newFixture(&torrentclienttest.Client{ImportRoot: t.TempDir()})
+	f.scanSourceFolders(t, cfg)
+
+	return f.processor.Match(t.Context(), f.client(t, "default", cfg), packName, TorrentBytes(torrentBytes))
+}
+
+// Sonarr writes the quality WEBDL for a scene WEB release, and HDR10 from the media info where the scene pack says HDR.
+// docs/CONFIGURATION.md#sources-and-hdr-formats-in-file-names tells the user to set simplifyWebCompare and
+// simplifyHdrCompare for this reason.
+func TestMatch_SourceFolderTRaSHNameOfSceneWEBRelease(t *testing.T) {
+	tests := []struct {
+		name     string
+		pack     string
+		file     string
+		simplify bool
+		want     domain.StatusCode
+	}{
+		{
+			name:     "1080p",
+			pack:     "The.Bear.S03.1080p.WEB.h264-SuccessfulCrab",
+			file:     "The Bear (2022) - S03E01 - Tomorrow [WEBDL-1080p][EAC3 5.1][h264]-SuccessfulCrab.mkv",
+			simplify: true,
+			want:     domain.StatusSuccessfulMatch,
+		},
+		{
+			name:     "2160p HDR",
+			pack:     "The.Bear.S03.2160p.WEB.H265.HDR-SuccessfulCrab",
+			file:     "The Bear (2022) - S03E01 - Tomorrow [WEBDL-2160p][HDR10][EAC3 5.1][h265]-SuccessfulCrab.mkv",
+			simplify: true,
+			want:     domain.StatusSuccessfulMatch,
+		},
+		{
+			name: "no simplify settings",
+			pack: "The.Bear.S03.1080p.WEB.h264-SuccessfulCrab",
+			file: "The Bear (2022) - S03E01 - Tomorrow [WEBDL-1080p][EAC3 5.1][h264]-SuccessfulCrab.mkv",
+			want: domain.StatusNoMatches,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newConfig()
+			cfg.FuzzyMatching.SkipYearCompare = true
+			cfg.FuzzyMatching.SimplifyWebCompare = tt.simplify
+			cfg.FuzzyMatching.SimplifyHdrCompare = tt.simplify
+
+			outcome := matchFolderFile(t, tt.pack, tt.file, cfg)
+
+			assert.Equal(t, tt.want, outcome.Status, "error: %v", outcome.Err)
+		})
+	}
+}
+
+// Sonarr writes the series title with "&" (Will & Grace, Law & Order), and scene names spell it "and".
+func TestMatch_SourceFolderAmpersandTitle(t *testing.T) {
+	cfg := newConfig()
+	cfg.FuzzyMatching.SkipYearCompare = true
+	cfg.FuzzyMatching.SimplifyWebCompare = true
+
+	outcome := matchFolderFile(t,
+		"Will.and.Grace.S11.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb",
+		"Will & Grace (1998) - S11E01 - Title [AMZN WEBDL-1080p][EAC3 5.1][h264]-NTb.mkv",
+		cfg,
+	)
+
+	assert.Equal(t, domain.StatusSuccessfulMatch, outcome.Status, "error: %v", outcome.Err)
+	assert.Equal(t, &Coverage{Reusable: 1, Total: 2}, outcome.Coverage)
+}
+
+// Sonarr writes a country tag as "(US)" or "(UK)" after the series title. The file joins the scene pack of its own
+// country only.
+func TestMatch_SourceFolderCountryTag(t *testing.T) {
+	tests := []struct {
+		name string
+		pack string
+		file string
+		want domain.StatusCode
+	}{
+		{
+			name: "US file, US pack",
+			pack: "The.Office.US.S01.1080p.BluRay.x264-ROVERS",
+			file: "The Office (US) (2005) - S01E01 - Pilot [Bluray-1080p][DTS 5.1][x264]-ROVERS.mkv",
+			want: domain.StatusSuccessfulMatch,
+		},
+		{
+			name: "UK file, UK pack",
+			pack: "The.Office.UK.S01.1080p.BluRay.x264-ROVERS",
+			file: "The Office (UK) (2001) - S01E01 - Downsize [Bluray-1080p][DTS 2.0][x264]-ROVERS.mkv",
+			want: domain.StatusSuccessfulMatch,
+		},
+		{
+			name: "US file, UK pack",
+			pack: "The.Office.UK.S01.1080p.BluRay.x264-ROVERS",
+			file: "The Office (US) (2005) - S01E01 - Pilot [Bluray-1080p][DTS 5.1][x264]-ROVERS.mkv",
+			want: domain.StatusNoMatches,
+		},
+		{
+			name: "no tag on both sides",
+			pack: "Shameless.S01.1080p.BluRay.x264-ROVERS",
+			file: "Shameless (2011) - S01E01 - Pilot [Bluray-1080p][DTS 5.1][x264]-ROVERS.mkv",
+			want: domain.StatusSuccessfulMatch,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newConfig()
+			cfg.FuzzyMatching.SkipYearCompare = true
+
+			outcome := matchFolderFile(t, tt.pack, tt.file, cfg)
+
+			assert.Equal(t, tt.want, outcome.Status, "error: %v", outcome.Err)
+		})
+	}
 }

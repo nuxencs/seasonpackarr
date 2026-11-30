@@ -4,6 +4,13 @@
 
 Current comparison logic checks:
 
+- the season: the show title, the country tag, the season number, and the
+  year unless `skipYearCompare` is enabled. `rls` takes `US`, `USA`, and `UK`
+  out of the title into the region, so the region is part of the season key,
+  and The.Office.US and The.Office.UK are two shows. A name with no country tag
+  is another show than a name with one. A standalone `&` in the title reads as
+  `and` (Sonarr writes `Will & Grace`, scene names `Will.and.Grace`). An `&`
+  inside a word stays as it is
 - resolution
 - source
 - release group
@@ -17,6 +24,11 @@ Current comparison logic checks:
   the series type and the episode number of the pack. An `S01E00` episode has
   the episode number 0 of a season pack, so the type tells the two apart, and
   the episode is compatible
+- a season pack with another subtitle (`Part 1`, `Vol 1`) is another release
+  variant (log field `subtitle`), so a part in the client gives no `210` for
+  the full season or another part, and it is no candidate. The files of a part
+  are not reused. Only packs compare the subtitle, because `rls` reads the
+  episode title of an episode as its subtitle
 
 ## Hardlinking Rules That Matter
 

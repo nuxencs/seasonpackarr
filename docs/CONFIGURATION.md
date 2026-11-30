@@ -372,7 +372,7 @@ never a wrong hardlink.
 | Format | Example file name | Result |
 | --- | --- | --- |
 | Scene style | `Series.Title.S01E02.1080p.WEB-DL.DDP5.1.H.264-GRP.mkv` | Matches a pack such as `Series.Title.S01.1080p.WEB-DL.DDP5.1.H.264-GRP`. |
-| TRaSH naming format | `Series Title (2023) - S01E02 - Episode Title [AMZN WEBDL-1080p][DV HDR10][EAC3 5.1][h265]-GRP.mkv` | Matches a pack with the same resolution, source, release group, HDR formats, and streaming service, such as `Series.Title.2023.S01.1080p.AMZN.WEB-DL.DDP5.1.DV.HDR10.H.265-GRP`. For a pack name with no year, see [Years in file names](#years-in-file-names). |
+| TRaSH naming format | `Series Title (2023) - S01E02 - Episode Title [AMZN WEBDL-1080p][DV HDR10][EAC3 5.1][h265]-GRP.mkv` | Matches a pack with the same resolution, source, release group, HDR formats, and streaming service, such as `Series.Title.2023.S01.1080p.AMZN.WEB-DL.DDP5.1.DV.HDR10.H.265-GRP`. For a pack name with no year, see [Years in file names](#years-in-file-names). For a scene `WEB` pack, such as `Series.Title.S01.1080p.WEB.h264-GRP`, see [Sources and HDR formats in file names](#sources-and-hdr-formats-in-file-names). |
 | Default Sonarr format | `Series Title (2023) - S01E02 - Episode Title WEBDL-1080p.mkv` | No match. The name has no release group, and seasonpackarr reads `1080p` as the release group and finds no resolution. Use a naming format with the release group, for example the TRaSH format. |
 | Obfuscated name | `a3f9c1e07b2d4e8f9a0b.mkv` | Ignored. The name has no episode. |
 
@@ -382,6 +382,37 @@ A file name with a year (`Series Title (2023) - S01E02 ...`) is of another seaso
 (`Series.Title.S01...`). To let such files match, set
 [`fuzzyMatching.skipYearCompare`](#fuzzy-matching) to `true`. The setting is global: it applies to the torrents of
 each client too, and not only to the files of source folders.
+
+### Sources and HDR formats in file names
+
+Sonarr writes the quality and the HDR formats in the file name, and not the words of the release name:
+
+- Sonarr writes the quality `WEBDL-1080p` for a `WEB` release and for a `WEB-DL` release. Most scene TV packs have the
+  source `WEB` (`Series.Title.S01.1080p.WEB.h264-GRP`), so the file `... [WEBDL-1080p] ...` does not match them. To let
+  such files match, set [`fuzzyMatching.simplifyWebCompare`](#fuzzy-matching) to `true`.
+- Sonarr writes the HDR format from the media info of the file, for example `[HDR10]`. A scene pack name often has only
+  `HDR` (`Series.Title.S01.2160p.WEB.H265.HDR-GRP`). To let such files match, set
+  [`fuzzyMatching.simplifyHdrCompare`](#fuzzy-matching) to `true`.
+
+With the TRaSH naming format, set both, and `skipYearCompare` for the year:
+
+```yaml
+fuzzyMatching:
+  skipYearCompare: true
+  simplifyWebCompare: true
+  simplifyHdrCompare: true
+```
+
+These settings are global too: they apply to the torrents of each client, and not only to the files of source folders.
+
+### Show titles in file names
+
+seasonpackarr compares the show title of a file name with the show title of the pack name:
+
+- A country tag is part of the show. `The Office (US)` matches `The.Office.US.S01...`, and does not match
+  `The.Office.UK.S01...` or `The.Office.S01...`. seasonpackarr reads the tags `US`, `USA`, and `UK` as country tags.
+- A standalone `&` matches the word `and`. `Will & Grace (1998) - S11E01 ...` matches `Will.and.Grace.S11...`. An `&`
+  with no spaces (`Will&Grace`) is part of a word and does not match `and`.
 
 ### One filesystem
 

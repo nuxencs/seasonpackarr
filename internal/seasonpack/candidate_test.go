@@ -175,6 +175,7 @@ func TestCandidate_LogsEachIncompatibleProperty(t *testing.T) {
 		{name: "repack status", pack: "Show.S01.1080p.WEB-DL.H.264-GRP", client: "Show.S01E01.REPACK.1080p.WEB-DL.H.264-GRP", field: "repack_status", want: nil, got: []any{"REPACK"}},
 		{name: "HDR", pack: "Show.S01.1080p.WEB-DL.HDR.H.265-GRP", client: "Show.S01E01.1080p.WEB-DL.H.265-GRP", field: "hdr", want: []any{"HDR"}, got: nil},
 		{name: "streaming service", pack: "Show.S01.1080p.AMZN.WEB-DL.H.264-GRP", client: "Show.S01E01.1080p.NF.WEB-DL.H.264-GRP", field: "streaming_service", want: "AMZN", got: "NF"},
+		{name: "subtitle", pack: "Show.S01.1080p.WEB-DL.H.264-GRP", client: "Show.S01.Part.1.1080p.WEB-DL.H.264-GRP", field: "subtitle", want: "", got: "Part 1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -189,6 +190,126 @@ func TestCandidate_LogsEachIncompatibleProperty(t *testing.T) {
 			assert.Equal(t, tt.want, mismatch["want"])
 			assert.Equal(t, tt.got, mismatch["got"])
 			assert.Equal(t, tt.client, mismatch["client_release"])
+		})
+	}
+}
+
+// A split season (Netflix "Part 1", "Vol. 1") is a smaller season pack than the full season or the next part. The
+// client does not have the announced pack, so the candidate check gives no 210, and the part is no candidate.
+func TestCandidate_PartialSeasonPackIsNotTheAnnouncedPack(t *testing.T) {
+	tests := []struct {
+		name     string
+		client   string
+		announce string
+		want     domain.StatusCode
+	}{
+		{
+			name:     "part 1 in client, part 2 announced",
+			client:   "Cobra.Kai.S06.Part.1.1080p.NF.WEB-DL.DDP5.1.H.264-FLUX",
+			announce: "Cobra.Kai.S06.Part.2.1080p.NF.WEB-DL.DDP5.1.H.264-FLUX",
+			want:     domain.StatusNoMatches,
+		},
+		{
+			name:     "part 1 in client, full season announced",
+			client:   "Wednesday.S02.Part.1.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264-FLUX",
+			announce: "Wednesday.S02.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264-FLUX",
+			want:     domain.StatusNoMatches,
+		},
+		{
+			name:     "vol 1 in client, full season announced",
+			client:   "Stranger.Things.S05.Vol.1.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264-FLUX",
+			announce: "Stranger.Things.S05.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264-FLUX",
+			want:     domain.StatusNoMatches,
+		},
+		{
+			name:     "full season in client, part 1 announced",
+			client:   "Wednesday.S02.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264-FLUX",
+			announce: "Wednesday.S02.Part.1.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264-FLUX",
+			want:     domain.StatusNoMatches,
+		},
+		{
+			name:     "part 1 in client, part 1 announced",
+			client:   "Cobra.Kai.S06.Part.1.1080p.NF.WEB-DL.DDP5.1.H.264-FLUX",
+			announce: "Cobra.Kai.S06.Part.1.1080p.NF.WEB-DL.DDP5.1.H.264-FLUX",
+			want:     domain.StatusAlreadyInClient,
+		},
+		{
+			name:     "episode in client, part 1 announced",
+			client:   "Cobra.Kai.S06E01.1080p.NF.WEB-DL.DDP5.1.H.264-FLUX",
+			announce: "Cobra.Kai.S06.Part.1.1080p.NF.WEB-DL.DDP5.1.H.264-FLUX",
+			want:     domain.StatusSuccessfulMatch,
+		},
+		{
+			name:     "episode with a title in client, full season announced",
+			client:   "Stranger.Things.S05E01.Chapter.One.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264-FLUX",
+			announce: "Stranger.Things.S05.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264-FLUX",
+			want:     domain.StatusSuccessfulMatch,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(&torrentclienttest.Client{Torrents: []torrentclient.Torrent{{Name: tt.client, Hash: "client"}}})
+
+			outcome := f.processor.Candidate(t.Context(), f.defaultClient(t), tt.announce)
+
+			assert.Equal(t, tt.want, outcome.Status, "client %q, announce %q", tt.client, tt.announce)
+		})
+	}
+}
+
+// A country tag names another show: The Office (UK) is not The Office (US). The season pack of one show in the client
+// gives no 210 for the season pack of the other show, and its episodes are no candidates.
+func TestCandidate_CountryTagSeparatesShows(t *testing.T) {
+	tests := []struct {
+		name     string
+		client   string
+		announce string
+		want     domain.StatusCode
+	}{
+		{
+			name:     "UK pack in client, US pack announced",
+			client:   "The.Office.UK.S01.1080p.BluRay.x264-ROVERS",
+			announce: "The.Office.US.S01.1080p.BluRay.x264-ROVERS",
+			want:     domain.StatusNoMatches,
+		},
+		{
+			name:     "pack with no tag in client, US pack announced",
+			client:   "Ghosts.S04.1080p.WEB.h264-SYNCOPY",
+			announce: "Ghosts.US.S04.1080p.WEB.h264-SYNCOPY",
+			want:     domain.StatusNoMatches,
+		},
+		{
+			name:     "UK episode in client, US pack announced",
+			client:   "The.Traitors.UK.S03E01.1080p.WEB.h264-EDITH",
+			announce: "The.Traitors.US.S03.1080p.WEB.h264-EDITH",
+			want:     domain.StatusNoMatches,
+		},
+		{
+			name:     "US pack in client, US pack announced",
+			client:   "The.Office.US.S01.1080p.BluRay.x264-ROVERS",
+			announce: "The.Office.US.S01.1080p.BluRay.x264-ROVERS",
+			want:     domain.StatusAlreadyInClient,
+		},
+		{
+			name:     "US episode in client, US pack announced",
+			client:   "The.Traitors.US.S03E01.1080p.WEB.h264-EDITH",
+			announce: "The.Traitors.US.S03.1080p.WEB.h264-EDITH",
+			want:     domain.StatusSuccessfulMatch,
+		},
+		{
+			name:     "episode with no tag in client, pack with no tag announced",
+			client:   "Ghosts.S04E01.1080p.WEB.h264-SYNCOPY",
+			announce: "Ghosts.S04.1080p.WEB.h264-SYNCOPY",
+			want:     domain.StatusSuccessfulMatch,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(&torrentclienttest.Client{Torrents: []torrentclient.Torrent{{Name: tt.client, Hash: "client"}}})
+
+			outcome := f.processor.Candidate(t.Context(), f.defaultClient(t), tt.announce)
+
+			assert.Equal(t, tt.want, outcome.Status, "client %q, announce %q", tt.client, tt.announce)
 		})
 	}
 }

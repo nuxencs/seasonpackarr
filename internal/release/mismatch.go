@@ -16,6 +16,7 @@ const (
 	MismatchRepackStatus     MismatchField = "repack_status"
 	MismatchHDR              MismatchField = "hdr"
 	MismatchStreamingService MismatchField = "streaming_service"
+	MismatchSubtitle         MismatchField = "subtitle"
 	MismatchSize             MismatchField = "size"
 	MismatchContainer        MismatchField = "container"
 )

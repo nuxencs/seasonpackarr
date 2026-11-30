@@ -89,6 +89,10 @@ func (p SeasonPack) variantMismatch(other *rls.Release) (Mismatch, bool) {
 		return Mismatch{Field: MismatchHDR, Want: pack.HDR, Got: other.HDR}, true
 	case pack.Collection != other.Collection:
 		return Mismatch{Field: MismatchStreamingService, Want: pack.Collection, Got: other.Collection}, true
+	// A season pack with "Part 1" or "Vol 1" holds only some episodes, so it is not the full season or another part.
+	// Only packs compare it: rls reads the episode title of an episode as its subtitle.
+	case other.Type.Is(rls.Series) && rls.MustNormalize(pack.Subtitle) != rls.MustNormalize(other.Subtitle):
+		return Mismatch{Field: MismatchSubtitle, Want: pack.Subtitle, Got: other.Subtitle}, true
 	}
 	return Mismatch{}, false
 }
