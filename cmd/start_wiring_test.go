@@ -426,6 +426,24 @@ func TestStartCommand_ServesOnWildcardHost(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, run.post(t, ""))
 }
 
+// A program that holds only the IPv6 port leaves IPv4 free, so a wildcard host must still serve with tcp4.
+func TestStartCommand_ServesOnIPv4WhenOnlyTheIPv6PortIsInUse(t *testing.T) {
+	held, err := new(net.ListenConfig).Listen(t.Context(), "tcp6", "[::]:0")
+	if err != nil {
+		t.Skipf("no IPv6 listener: %v", err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	port := held.Addr().(*net.TCPAddr).Port
+	dir := t.TempDir()
+	config := newStartConfig(port, startTestToken, filepath.Join(dir, "seasonpackarr.log"), "  {}\n")
+	require.Contains(t, config, "host: 127.0.0.1\n")
+	writeConfig(t, dir, strings.Replace(config, "host: 127.0.0.1\n", "host: 0.0.0.0\n", 1))
+
+	run := runStart(t, dir, port)
+
+	assert.Equal(t, http.StatusUnauthorized, run.post(t, ""))
+}
+
 // A second instance, or another program, on the port must stop start with one error that names the address, the
 // cause, and the fix. Start must not retry the listen, so the log has no listen failure of its own.
 func TestStartCommand_NamesPortInUseAndTheFix(t *testing.T) {

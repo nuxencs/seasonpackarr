@@ -99,27 +99,32 @@ func (s *Server) Open(ctx context.Context) error {
 // listenFunc has the signature of (*net.ListenConfig).Listen, so the tests can make a listen fail.
 type listenFunc func(ctx context.Context, network, address string) (net.Listener, error)
 
-// listen opens the API listener. For a wildcard host, tcp listens on IPv4 and IPv6 and can fail where IPv6 is broken,
-// so only a wildcard host retries with tcp4. A port in use fails on each network, so it gets no retry.
+// listen opens the API listener. For a wildcard host, tcp listens on IPv4 and IPv6. It fails where IPv6 is broken, or
+// where only the IPv6 port is in use, so a wildcard host retries with tcp4. A fixed host makes one try.
 func listen(ctx context.Context, log logger.Logger, listenFn listenFunc, host string, port int) (net.Listener, error) {
 	addr := fmt.Sprintf("%s:%d", host, port)
 	listener, err := listenFn(ctx, "tcp", addr)
 	if err == nil {
 		return listener, nil
 	}
-	if errors.Is(err, syscall.EADDRINUSE) {
-		return nil, fmt.Errorf("%w; stop the other program on this port, or set port (SEASONPACKARR__PORT) to a free port", err)
+	inUse := errors.Is(err, syscall.EADDRINUSE)
+	if inUse {
+		err = fmt.Errorf("%w; stop the other program on this port, or set port (SEASONPACKARR__PORT) to a free port", err)
 	}
 	if host != "" && !net.ParseIP(host).IsUnspecified() {
 		return nil, err
 	}
-	log.Warn().Err(err).Msgf("could not listen on %s with tcp, retrying with tcp4", addr)
 	listener, retryErr := listenFn(ctx, "tcp4", addr)
-	if retryErr != nil {
-		log.Warn().Err(retryErr).Msgf("could not listen on %s with tcp4", addr)
-		return nil, err
+	if retryErr == nil {
+		log.Warn().Err(err).Msgf("could not listen on %s with tcp, so the server listens with tcp4 only", addr)
+		return listener, nil
 	}
-	return listener, nil
+	// A port in use on both networks is one fact, and the returned error already names it.
+	if !inUse || !errors.Is(retryErr, syscall.EADDRINUSE) {
+		log.Warn().Err(err).Msgf("could not listen on %s with tcp", addr)
+		log.Warn().Err(retryErr).Msgf("could not listen on %s with tcp4", addr)
+	}
+	return nil, err
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
