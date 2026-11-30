@@ -108,14 +108,14 @@ func (c *call) buildPlan(ctx context.Context, torrent Torrent) (importPlan, []re
 	var (
 		parsed  parsedTorrent
 		sources []release.EpisodeFile
-		readErr error
+		missing int
 	)
 	if torrent.fetch == nil {
 		if parsed, outcome = parseTorrent(torrent.bytes); outcome.Err != nil {
 			return importPlan{}, nil, outcome
 		}
 		// readSources logged each failed read. See TorrentBytes for the reason to continue.
-		sources, readErr = c.readSources(ctx, candidates)
+		sources, missing, _ = c.readSources(ctx, candidates)
 	} else if sources, parsed, outcome = c.fetchTorrent(ctx, candidates, torrent.fetch); outcome.Err != nil {
 		return importPlan{}, nil, outcome
 	}
@@ -153,8 +153,8 @@ func (c *call) buildPlan(ctx context.Context, torrent Torrent) (importPlan, []re
 	}
 	coverage := plan.coverage()
 	switch {
-	case len(sources) == 0 && readErr == nil:
-		// Each file read worked, so no file is on disk. Most often seasonpackarr does not see the client paths.
+	case missing > 0 && missing == len(candidates):
+		// The stat call of each client file failed. Most often seasonpackarr does not see the client paths.
 		return importPlan{}, matchResult.Unmatched, outcomeOfError(domain.StatusFailedMatchToTorrentEps, errNoSourceOnDiskHint).withCoverage(coverage)
 	case len(links) == 0:
 		return importPlan{}, matchResult.Unmatched, outcomeOf(domain.StatusFailedMatchToTorrentEps).withCoverage(coverage)
@@ -167,7 +167,7 @@ func (c *call) buildPlan(ctx context.Context, torrent Torrent) (importPlan, []re
 // fetchTorrent reads the client episode files, then gets the torrent with
 // fetch. See TorrentFetch for the two stops before the fetch.
 func (c *call) fetchTorrent(ctx context.Context, candidates []inventory.Entry, fetch FetchFunc) ([]release.EpisodeFile, parsedTorrent, Outcome) {
-	sources, err := c.readSources(ctx, candidates)
+	sources, _, err := c.readSources(ctx, candidates)
 	if err != nil {
 		return nil, parsedTorrent{}, Outcome{
 			Status: domain.StatusGetTorrentsError,
@@ -228,8 +228,9 @@ func parseTorrent(data []byte) (parsedTorrent, Outcome) {
 
 // readSources reads the episode file of each candidate and keeps the files that are on disk. The torrent sources come
 // before the file sources, because the episode matcher keeps the first source of a target, so a torrent wins over a
-// file of a source folder. The error holds each failed file-detail read. A file that is not on disk is no error.
-func (c *call) readSources(ctx context.Context, candidates []inventory.Entry) ([]release.EpisodeFile, error) {
+// file of a source folder. missing counts the files whose stat call failed. The error holds each failed file-detail
+// read. A file that is not on disk is no error.
+func (c *call) readSources(ctx context.Context, candidates []inventory.Entry) (sources []release.EpisodeFile, missing int, err error) {
 	var torrentCandidates, fileCandidates []inventory.Entry
 	for _, candidate := range candidates {
 		if candidate.IsFile() {
@@ -239,21 +240,26 @@ func (c *call) readSources(ctx context.Context, candidates []inventory.Entry) ([
 		}
 	}
 
-	sources, err := c.readTorrentSources(ctx, torrentCandidates)
+	sources, missing, err = c.readTorrentSources(ctx, torrentCandidates)
 	for _, candidate := range fileCandidates {
-		if source, ok := c.sourceFolderFile(candidate.File); ok {
+		source, ok, reason := c.sourceFolderFile(candidate.File)
+		switch {
+		case ok:
 			sources = append(sources, source)
+		case reason == reasonMissing:
+			missing++
 		}
 	}
-	return sources, err
+	return sources, missing, err
 }
 
 // readTorrentSources reads the episode file of each torrent candidate from the client and keeps the files that are on
-// disk. It makes no client call when there is no torrent candidate.
-func (c *call) readTorrentSources(ctx context.Context, candidates []inventory.Entry) ([]release.EpisodeFile, error) {
+// disk. missing counts the files whose stat call failed. It makes no client call when there is no torrent candidate.
+func (c *call) readTorrentSources(ctx context.Context, candidates []inventory.Entry) ([]release.EpisodeFile, int, error) {
 	if len(candidates) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
+	var missing int
 	var failures []error
 	hashes := make([]string, len(candidates))
 	for index, candidate := range candidates {
@@ -286,59 +292,72 @@ func (c *call) readTorrentSources(ctx context.Context, candidates []inventory.En
 			c.log.Error().Err(err).Msgf("error getting file info: %s", candidate.Torrent.Name)
 			continue
 		}
-		if !c.onDisk(episode) {
-			continue
+		switch c.onDisk(episode) {
+		case "":
+			episodes = append(episodes, episode)
+		case reasonMissing:
+			missing++
 		}
-		episodes = append(episodes, episode)
 	}
-	return episodes, errors.Join(failures...)
+	return episodes, missing, errors.Join(failures...)
 }
 
-// onDisk reports whether source is a regular file with the declared size, and
-// logs the reason when it is not. The inventory has no download state, so a
+// onDisk returns no reason when source is a regular file with the declared
+// size, and logs the reason when it is not. The inventory has no download state, so a
 // running episode download is a normal cause. The check does not prove that the
 // download is complete: a file that the client preallocated to its full size
 // passes. The torrent client still verifies the linked data during the import.
-func (c *call) onDisk(source release.EpisodeFile) bool {
+func (c *call) onDisk(source release.EpisodeFile) notReusableReason {
 	info, err := os.Stat(source.Path())
 	if err == nil && info.Mode().IsRegular() && info.Size() == source.Size() {
-		return true
+		return ""
 	}
-	logNotReusable(c.log.Info(), source.Path(), info, err, source.Size())
-	return false
+	return logNotReusable(c.log.Info(), source.Path(), info, err, source.Size())
 }
 
 // sourceFolderFile reads the file of a source folder with one stat call. The file is a source only when it is a
 // regular file, and its size is the size on disk. The call does not follow a symlink, because the scan follows none
-// below a source folder, and a hardlink of a symlink links the symlink itself on Linux.
-func (c *call) sourceFolderFile(path string) (release.EpisodeFile, bool) {
+// below a source folder, and a hardlink of a symlink links the symlink itself on Linux. The reason is set only for a
+// file that the stat call drops.
+func (c *call) sourceFolderFile(path string) (release.EpisodeFile, bool, notReusableReason) {
 	info, err := os.Lstat(path)
 	if err == nil && info.Mode().IsRegular() {
 		// The scan accepted the name with the same rule (release.ParseEpisodeName), so the parse cannot fail here.
-		return release.ParseEpisodeFile(path, info.Size())
+		source, ok := release.ParseEpisodeFile(path, info.Size())
+		return source, ok, ""
 	}
-	logNotReusable(markSourceFolder(c.log.Info()), path, info, err, 0)
-	return release.EpisodeFile{}, false
+	return release.EpisodeFile{}, false, logNotReusable(markSourceFolder(c.log.Info()), path, info, err, 0)
 }
 
-// logNotReusable logs why the episode file at path is not reusable. info and err are the result of its stat call.
-func logNotReusable(event *zerolog.Event, path string, info fs.FileInfo, err error, wantSize int64) {
+// notReusableReason is the "reason" of the log line "client episode file is not reusable".
+type notReusableReason string
+
+const (
+	reasonMissing        notReusableReason = "missing"
+	reasonNotRegularFile notReusableReason = "not_regular_file"
+	reasonSizeMismatch   notReusableReason = "size_mismatch"
+)
+
+// logNotReusable logs why the episode file at path is not reusable and returns the reason. info and err are the
+// result of its stat call.
+func logNotReusable(event *zerolog.Event, path string, info fs.FileInfo, err error, wantSize int64) notReusableReason {
+	var reason notReusableReason
 	event = event.Str("source", path)
 	switch {
 	case err != nil:
-		event = event.Str("reason", "missing")
+		reason = reasonMissing
 		// Another stat error, such as a denied permission, needs its own text.
 		if !errors.Is(err, fs.ErrNotExist) {
 			event = event.Err(err)
 		}
 	case !info.Mode().IsRegular():
-		event = event.Str("reason", "not_regular_file")
+		reason = reasonNotRegularFile
 	default:
-		event = event.Str("reason", "size_mismatch").
-			Int64("want_size", wantSize).
-			Int64("got_size", info.Size())
+		reason = reasonSizeMismatch
+		event = event.Int64("want_size", wantSize).Int64("got_size", info.Size())
 	}
-	event.Msg("client episode file is not reusable")
+	event.Str("reason", string(reason)).Msg("client episode file is not reusable")
+	return reason
 }
 
 func episodeFileFromFiles(files []torrentclient.File, savePath string) (release.EpisodeFile, error) {

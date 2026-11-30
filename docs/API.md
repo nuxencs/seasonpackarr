@@ -186,10 +186,11 @@ A running episode download is a normal cause of `size_mismatch`. `missing`
 on each file usually shows that seasonpackarr and the client do not see the
 same paths. The torrent episode of such a file then shows
 `source_episode_not_found` in its own `torrent episode is not reusable` line.
-When no client episode file is left, the match returns `445` with the error
-text `could not match episodes to files in pack: no client episode file is on
-disk with the declared size; check that seasonpackarr sees the client files at
-the paths that the client reports`. A file that the client preallocated to its full size passes this check before its download
+When no client episode file is left, the match returns `445`. When the reason
+of each file is `missing`, the error text is `could not match episodes to files
+in pack: no client episode file is on disk with the declared size; check that
+seasonpackarr sees the client files at the paths that the client reports`. A
+file that the client preallocated to its full size passes this check before its download
 completes.
 
 ## Notifications and logs

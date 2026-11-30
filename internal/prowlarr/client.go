@@ -125,10 +125,10 @@ func (c *Client) endpoint(path string, query url.Values) *url.URL {
 // Indexers reads the indexer list. It is the first request of each run, so its errors name the setting to check.
 func (c *Client) Indexers(ctx context.Context) ([]Indexer, error) {
 	data, err := c.get(ctx, c.endpoint("/api/v1/indexer", nil))
-	if statusErr, ok := errors.AsType[*statusError](err); ok {
-		return nil, indexerListError(statusErr)
-	}
 	if err != nil {
+		if statusErr, ok := errors.AsType[*statusError](err); ok {
+			return nil, indexerListError(statusErr)
+		}
 		return nil, err
 	}
 	var all []Indexer

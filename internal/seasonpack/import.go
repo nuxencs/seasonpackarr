@@ -4,6 +4,7 @@
 package seasonpack
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -198,9 +199,8 @@ func (c *call) createPlanHardlinks(plan importPlan, importDestination placement.
 			}
 			return event
 		}
-		if outcome.Status != placement.Linked && result.firstErr == nil {
-			result.firstErr = outcome.Err
-		}
+		// Only a failed link has an error.
+		result.firstErr = cmp.Or(result.firstErr, outcome.Err)
 		switch outcome.Status {
 		case placement.Linked:
 			withKind(c.log.Info()).Msgf("created or reused hardlink: source(%s), target(%s)", source, outcome.Target)
