@@ -12,6 +12,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 
 	"github.com/nuxencs/seasonpackarr/internal/errtrace"
 	"github.com/nuxencs/seasonpackarr/internal/torrents"
@@ -91,8 +94,24 @@ func New(info torrents.Info, destination Destination) Placement {
 	return Placement{info: info, destination: destination}
 }
 
+// importRootLocks holds one *sync.Mutex for each import root. Two clients can
+// share an import root, and the cleanup of one link stage must not remove a
+// folder that another stage made or found and is about to link into. A lock for
+// each root keeps a stalled filesystem from blocking the stages of other roots.
+// The config gives few import roots, so the map does not grow without bound.
+var importRootLocks sync.Map
+
+// lockImportRoot locks the import root and returns the unlock function.
+func lockImportRoot(root string) func() {
+	lock, _ := importRootLocks.LoadOrStore(filepath.Clean(root), new(sync.Mutex))
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 // Link makes the planned hardlinks and returns one outcome for each link in
 // input order. A failure of the import root gives each link the same error.
+// Link calls for one import root run one at a time.
 func (p Placement) Link(links []PlannedLink) []Outcome {
 	outcomes := make([]Outcome, len(links))
 	failAll := func(err error) []Outcome {
@@ -110,6 +129,7 @@ func (p Placement) Link(links []PlannedLink) []Outcome {
 	if !p.info.IsDir() {
 		return failAll(errtrace.WithStack(fmt.Errorf("torrent %q is not a directory torrent", p.info.Name())))
 	}
+	defer lockImportRoot(p.destination.root)()
 	rootDir, err := p.openRoot(true)
 	if err != nil {
 		return failAll(err)
@@ -120,6 +140,8 @@ func (p Placement) Link(links []PlannedLink) []Outcome {
 	for file := range p.info.Files() {
 		files[file.Path] = struct{}{}
 	}
+	// made holds the folders below the root that this call made, parents first.
+	var made []string
 	for index, link := range links {
 		if _, ok := files[link.TorrentPath]; !ok {
 			outcomes[index] = Outcome{Err: errtrace.WithStack(
@@ -127,7 +149,11 @@ func (p Placement) Link(links []PlannedLink) []Outcome {
 			)}
 			continue
 		}
-		outcomes[index] = p.link(rootDir, link)
+		outcomes[index] = p.link(rootDir, link, &made)
+	}
+	// Without a link the import stops, so the folders that this call made must not stay in the folder of the client.
+	if !slices.ContainsFunc(outcomes, func(outcome Outcome) bool { return outcome.Status == Linked }) {
+		removeEmptyFolders(rootDir, made)
 	}
 	return outcomes
 }
@@ -180,9 +206,9 @@ func (p Placement) openRoot(create bool) (*os.Root, error) {
 	return rootDir, nil
 }
 
-func (p Placement) link(rootDir *os.Root, link PlannedLink) Outcome {
+func (p Placement) link(rootDir *os.Root, link PlannedLink, made *[]string) Outcome {
 	target := p.target(link.TorrentPath)
-	if err := hardlink(rootDir, link.Source, target); err != nil {
+	if err := hardlink(rootDir, link.Source, target, made); err != nil {
 		if _, statErr := os.Stat(link.Source); errors.Is(statErr, fs.ErrNotExist) {
 			return Outcome{Status: SourceMissing, Err: err}
 		}
@@ -211,11 +237,11 @@ func (p Placement) target(torrentPath string) hardlinkTarget {
 }
 
 // hardlink links source to target below rootDir. os.Root makes the target
-// folders, because it rejects a symlink that leaves the root. The link call
-// uses the full path, because os.Root can link only when both names are below
-// the root, and the source is not.
-func hardlink(rootDir *os.Root, source string, target hardlinkTarget) error {
-	if err := rootDir.MkdirAll(filepath.Dir(target.rel), 0o755); err != nil {
+// folders, because it rejects a symlink that leaves the root. made gets each
+// folder that the call made. The link call uses the full path, because os.Root
+// can link only when both names are below the root, and the source is not.
+func hardlink(rootDir *os.Root, source string, target hardlinkTarget, made *[]string) error {
+	if err := makeFolders(rootDir, filepath.Dir(target.rel), made); err != nil {
 		return errtrace.WithStack(err)
 	}
 
@@ -240,6 +266,33 @@ func hardlink(rootDir *os.Root, source string, target hardlinkTarget) error {
 	}
 
 	return nil
+}
+
+// makeFolders makes each missing folder of rel below rootDir, parents first, and adds each folder that it made to
+// made. A folder that was there before is not added, so only the folders of this call can be removed.
+func makeFolders(rootDir *os.Root, rel string, made *[]string) error {
+	var folder string
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		folder = filepath.Join(folder, part)
+		err := rootDir.Mkdir(folder, 0o755)
+		switch {
+		case err == nil:
+			*made = append(*made, folder)
+		case !errors.Is(err, fs.ErrExist):
+			return err
+		}
+	}
+	// Mkdir does not resolve a name that exists, so a symlink that leaves the root gives "exists". MkdirAll resolves
+	// each folder and rejects it.
+	return rootDir.MkdirAll(rel, 0o755)
+}
+
+// removeEmptyFolders removes the folders in made, children first. A folder that is not empty stays, because
+// os.Root.Remove removes only an empty folder.
+func removeEmptyFolders(rootDir *os.Root, made []string) {
+	for _, folder := range slices.Backward(made) {
+		_ = rootDir.Remove(folder)
+	}
 }
 
 // linkError names the cause of a failed link between two filesystems, because the text of the system is not clear

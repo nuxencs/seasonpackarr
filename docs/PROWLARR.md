@@ -41,6 +41,16 @@ client configured in Prowlarr. When one of `prowlarrURL`, `apiKey`, and a
 positive `rssInterval` is set, `prowlarrURL` and `apiKey` are both required. The
 load error names the missing key.
 
+Each run first reads the indexer list. When that read fails because of a setup
+mistake, the failure text names the setting to check:
+
+| Failure text starts with | Most common cause |
+| --- | --- |
+| `Prowlarr returned HTTP 401` or `Prowlarr returned HTTP 403` | A wrong `apiKey` |
+| `Prowlarr returned HTTP 3xx, a redirect` | A `prowlarrURL` without the Prowlarr URL base, or with the wrong scheme |
+| `Prowlarr returned HTTP 404` | A `prowlarrURL` that ends with `/api/v1` |
+| `invalid Prowlarr indexer response` | A `prowlarrURL` that points to the login page of a reverse proxy |
+
 `indexerIDs` applies to RSS polls and searches. An empty list selects all
 enabled Prowlarr torrent indexers that support the requested mode: `supportsRss`
 for RSS, `supportsSearch` for search. RSS-only indexers are supported.
@@ -85,7 +95,9 @@ retries or exponential backoff. Cancellation does not create a cooldown.
 
 A cooldown stops both searches and torrent retrieval for the affected indexer.
 Other indexers can continue. A failure during indexer discovery blocks all
-requests to that Prowlarr connection until its cooldown expires.
+requests to that Prowlarr connection until its cooldown expires. The failure of
+a later run gives the end of the cooldown in UTC, for example
+`indexer cooldown or Retry-After deadline has not elapsed; usable again at 2026-11-30T18:00:00Z`.
 
 Cooldowns are stored in SQLite and survive service restarts. A Prowlarr URL or
 API key change clears them on the next discovery run. Normal request spacing
@@ -426,6 +438,8 @@ report fields.
 - Downloads must use the corresponding Prowlarr torrent proxy. Direct tracker
   links, magnet links, and redirects are rejected. Disable tracker redirect and
   prefer-magnet settings in Prowlarr when they prevent torrent-byte retrieval.
+  A download that Prowlarr answers with a redirect fails with a text that names
+  the indexer and these two settings.
 - No external series database or TVDB/TMDB lookup is used. Ambiguous names are
   not expanded through guesses. Discovery does not search for shows absent from
   the client and does not remove episode torrents or files.

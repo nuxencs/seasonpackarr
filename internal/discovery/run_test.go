@@ -93,7 +93,8 @@ func TestIndexers_FailedReadPutsProwlarrInCooldown(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newSourceFixture(t)
 				f.prowlarr.respond = func(*http.Request) *http.Response { return cooldownResponse(http.StatusServiceUnavailable, "7200") }
-				inCooldown := []discovery.Failure{{Reason: "Prowlarr cooldown is still active"}}
+				// The bubble starts at 2000-01-01 00:00:00 UTC, and Retry-After is two hours.
+				inCooldown := []discovery.Failure{{Reason: "Prowlarr cooldown is still active; usable again at 2000-01-01T02:00:00Z"}}
 
 				ids, failures := f.indexers(t, tt.first)
 				require.Empty(t, ids)
@@ -297,5 +298,83 @@ func TestStats_MatchesProwlarrRequests(t *testing.T) {
 		want := discovery.Stats{FeedPages: 3, Downloads: 4, CacheHits: 1}
 		assert.Equal(t, want, run.Stats())
 		assert.Equal(t, discovery.Stats{FeedPages: pages, Downloads: downloads, CacheHits: 1}, run.Stats())
+	})
+}
+
+// TestIndexers_SetupMistakeNamesTheFix: the read of the indexer list is the first request of each run, so its failure
+// text must name the setting to check. Each case is the answer of Prowlarr 2.x, or of a proxy in front of it, to the
+// mistake.
+func TestIndexers_SetupMistakeNamesTheFix(t *testing.T) {
+	tests := []struct {
+		name    string
+		mistake func(f *sourceFixture)
+		want    string
+	}{
+		{
+			name:    "wrong API key",
+			mistake: func(f *sourceFixture) { f.settings.APIKey = "wrong-key" },
+			want:    "Prowlarr returned HTTP 401; check search.apiKey",
+		},
+		{
+			// With a URL base, the UrlBaseMiddleware of Prowlarr answers a path outside of it with HTTP 307.
+			name: "missing URL base",
+			mistake: func(f *sourceFixture) {
+				f.prowlarr.respond = func(*http.Request) *http.Response {
+					resp := response(http.StatusTemporaryRedirect, "")
+					resp.Header.Set("Location", "/prowlarr/api/v1/indexer")
+					return resp
+				}
+			},
+			want: "Prowlarr returned HTTP 307, a redirect; check that search.prowlarrURL has the right scheme and includes the Prowlarr URL base",
+		},
+		{
+			// docs/PROWLARR.md says: do not append /api/v1. Prowlarr then answers 404.
+			name: "URL with /api/v1",
+			mistake: func(f *sourceFixture) {
+				f.prowlarr.respond = func(*http.Request) *http.Response { return response(http.StatusNotFound, "") }
+			},
+			want: "Prowlarr returned HTTP 404; check that search.prowlarrURL is the Prowlarr address with its URL base and without /api/v1",
+		},
+		{
+			// A reverse proxy with single sign-on answers with its HTML login page.
+			name: "HTML login page",
+			mistake: func(f *sourceFixture) {
+				f.prowlarr.respond = func(*http.Request) *http.Response {
+					return response(http.StatusOK, "<!DOCTYPE html><html><body>Sign in</body></html>")
+				}
+			},
+			want: "invalid Prowlarr indexer response; check that search.prowlarrURL points to Prowlarr and not to a login page",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newSourceFixture(t)
+			tt.mistake(f)
+
+			_, failures := f.indexers(t, discovery.KindSearch)
+
+			assert.Equal(t, []discovery.Failure{{Reason: tt.want}}, failures)
+		})
+	}
+}
+
+// TestIndexers_CooldownFailureNamesTheDeadline: Prowlarr answers a query limit with HTTP 429 and Retry-After in
+// seconds. The next run must say when the indexer is usable again.
+func TestIndexers_CooldownFailureNamesTheDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSourceFixture(t)
+		f.prowlarr.listings = map[int][]string{2: {"Show.S01.1080p.WEB-DL-GRP"}}
+		f.prowlarr.respond = at("/2/api", func() *http.Response { return cooldownResponse(http.StatusTooManyRequests, "21600") })
+		run := f.begin(t, discovery.KindSearch)
+		titles(run.Search(t.Context(), usableIndexers(t, run)[2], showQuery))
+		run.End()
+
+		_, failures := f.indexers(t, discovery.KindSearch)
+
+		// The bubble starts at 2000-01-01 00:00:00 UTC, and Retry-After is six hours.
+		assert.Equal(t, []discovery.Failure{{
+			IndexerID: 2,
+			Reason:    "indexer cooldown or Retry-After deadline has not elapsed; usable again at 2000-01-01T06:00:00Z",
+		}}, failures)
 	})
 }

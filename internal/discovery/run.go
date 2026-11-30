@@ -107,7 +107,7 @@ func (r *Run) Err() error { return r.err }
 // puts Prowlarr as a whole in cooldown.
 func (r *Run) Indexers(ctx context.Context) []Indexer {
 	if until := r.cooldowns[state.ProwlarrCooldownID]; time.Now().Before(until) {
-		r.fail(Failure{Reason: "Prowlarr cooldown is still active"})
+		r.fail(Failure{Reason: "Prowlarr cooldown is still active" + usableAgainAt(until)})
 		return nil
 	}
 	all, err := r.source.client.Indexers(ctx)
@@ -135,7 +135,7 @@ func (r *Run) Indexers(ctx context.Context) []Indexer {
 	for _, indexer := range capable {
 		if until := r.cooldowns[indexer.ID]; time.Now().Before(until) {
 			r.out[indexer.ID] = true
-			r.fail(Failure{IndexerID: indexer.ID, Reason: "indexer cooldown or Retry-After deadline has not elapsed"})
+			r.fail(Failure{IndexerID: indexer.ID, Reason: "indexer cooldown or Retry-After deadline has not elapsed" + usableAgainAt(until)})
 			continue
 		}
 		usable = append(usable, Indexer{ID: indexer.ID, prowlarr: indexer})
@@ -144,6 +144,12 @@ func (r *Run) Indexers(ctx context.Context) []Indexer {
 }
 
 func (r *Run) fail(failure Failure) { r.failures = append(r.failures, failure) }
+
+// usableAgainAt is the end of a cooldown for a failure text. UTC gives one text for each deadline, whatever the zone
+// of the server.
+func usableAgainAt(until time.Time) string {
+	return "; usable again at " + until.UTC().Format(time.RFC3339)
+}
 
 // recordCooldown takes the id out for the run when err is a cooldown error,
 // with a deadline in the future or an elapsed deadline, and stores the deadline. A deadline never

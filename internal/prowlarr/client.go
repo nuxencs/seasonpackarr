@@ -122,14 +122,18 @@ func (c *Client) endpoint(path string, query url.Values) *url.URL {
 	return &u
 }
 
+// Indexers reads the indexer list. It is the first request of each run, so its errors name the setting to check.
 func (c *Client) Indexers(ctx context.Context) ([]Indexer, error) {
 	data, err := c.get(ctx, c.endpoint("/api/v1/indexer", nil))
 	if err != nil {
+		if statusErr, ok := errors.AsType[*statusError](err); ok {
+			return nil, indexerListError(statusErr)
+		}
 		return nil, err
 	}
 	var all []Indexer
 	if err := json.Unmarshal(data, &all); err != nil {
-		return nil, errors.New("invalid Prowlarr indexer response")
+		return nil, errors.New("invalid Prowlarr indexer response; check that search.prowlarrURL points to Prowlarr and not to a login page")
 	}
 	selected := slices.DeleteFunc(all, func(i Indexer) bool { return !i.Enable || i.Protocol != "torrent" })
 	slices.SortFunc(selected, func(a, b Indexer) int { return cmp.Or(cmp.Compare(a.Priority, b.Priority), cmp.Compare(a.ID, b.ID)) })
@@ -226,7 +230,35 @@ func (c *Client) Download(ctx context.Context, indexerID int, release Release) (
 	query := u.Query()
 	query.Del("apikey")
 	u.RawQuery = query.Encode()
-	return c.get(ctx, u)
+	data, err := c.get(ctx, u)
+	// The indexer settings "Redirect" and "Prefer Magnet URL" make Prowlarr answer the download with a redirect.
+	if statusErr, ok := errors.AsType[*statusError](err); ok && statusErr.redirect() {
+		return nil, fmt.Errorf("%w, a redirect to the tracker or a magnet link; disable Redirect and Prefer Magnet URL for indexer %d in Prowlarr", err, indexerID)
+	}
+	return data, err
+}
+
+// statusError is an answer of Prowlarr with a status that is not 200 and not a cooldown. Its text has no remote body
+// or URL.
+type statusError struct{ code int }
+
+func (e *statusError) Error() string { return fmt.Sprintf("Prowlarr returned HTTP %d", e.code) }
+
+// redirect reports a redirect, which the client does not follow.
+func (e *statusError) redirect() bool { return e.code >= 300 && e.code < 400 }
+
+// indexerListError adds the setting that a failed read of the indexer list most often shows.
+func indexerListError(err *statusError) error {
+	switch {
+	case err.code == http.StatusUnauthorized || err.code == http.StatusForbidden:
+		return fmt.Errorf("%w; check search.apiKey", err)
+	case err.redirect():
+		// The UrlBaseMiddleware of Prowlarr answers each path outside of its URL base with a redirect.
+		return fmt.Errorf("%w, a redirect; check that search.prowlarrURL has the right scheme and includes the Prowlarr URL base", err)
+	case err.code == http.StatusNotFound:
+		return fmt.Errorf("%w; check that search.prowlarrURL is the Prowlarr address with its URL base and without /api/v1", err)
+	}
+	return err
 }
 
 // get deliberately omits remote bodies and URLs from errors, since either can
@@ -266,7 +298,7 @@ func (c *Client) get(ctx context.Context, u *url.URL) ([]byte, error) {
 		return nil, cooldown(fmt.Sprintf("Prowlarr returned HTTP %d", resp.StatusCode), resp.Header.Get("Retry-After"))
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Prowlarr returned HTTP %d", resp.StatusCode)
+		return nil, &statusError{code: resp.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {

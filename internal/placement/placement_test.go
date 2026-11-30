@@ -9,7 +9,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nuxencs/seasonpackarr/internal/torrents"
 
@@ -258,6 +260,59 @@ func TestLink_ReportsMissingSourceAndLinksTheOthers(t *testing.T) {
 	target := filepath.Join(root, packName, episode2)
 	assert.Equal(t, Outcome{Status: Linked, Target: target}, outcomes[1])
 	requireSameFile(t, source, target)
+}
+
+// TestLink_RemovesOnlyFoldersThatItMadeWhenNoLinkWorks: a failed import must not leave an empty pack folder in the
+// download folder of the client. A folder from before the call stays, also when it is empty.
+func TestLink_RemovesOnlyFoldersThatItMadeWhenNoLinkWorks(t *testing.T) {
+	const extra = "Extras/Show.S01E02.1080p.WEB-DL.H.264-RlsGrp.mkv"
+	info := newInfo(t, metainfo.Info{
+		Name: packName,
+		Files: []metainfo.FileInfo{
+			{Path: []string{episode1}, Length: 7},
+			{Path: []string{"Extras", "Show.S01E02.1080p.WEB-DL.H.264-RlsGrp.mkv"}, Length: 7},
+		},
+	})
+	links := func(dir string) []PlannedLink {
+		return []PlannedLink{
+			{Source: filepath.Join(dir, "library", "gone1.mkv"), TorrentPath: episode1},
+			{Source: filepath.Join(dir, "library", "gone2.mkv"), TorrentPath: extra},
+		}
+	}
+
+	t.Run("new pack folder", func(t *testing.T) {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "import")
+
+		outcomes := New(info, PackFolderDestination(root)).Link(links(dir))
+
+		assert.Equal(t, SourceMissing, outcomes[0].Status)
+		assert.Equal(t, SourceMissing, outcomes[1].Status)
+		assert.NoDirExists(t, filepath.Join(root, packName))
+		assert.DirExists(t, root, "the import root is the folder of the operator")
+	})
+	t.Run("pack folder from before", func(t *testing.T) {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "import")
+		require.NoError(t, os.MkdirAll(filepath.Join(root, packName), 0o755))
+
+		New(info, PackFolderDestination(root)).Link(links(dir))
+
+		assert.DirExists(t, filepath.Join(root, packName))
+		assert.NoDirExists(t, filepath.Join(root, packName, "Extras"))
+	})
+	t.Run("one link works", func(t *testing.T) {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "import")
+		planned := links(dir)
+		planned[0].Source = writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+
+		outcomes := New(info, PackFolderDestination(root)).Link(planned)
+
+		require.Equal(t, Linked, outcomes[0].Status)
+		requireSameFile(t, planned[0].Source, filepath.Join(root, packName, episode1))
+		assert.DirExists(t, filepath.Join(root, packName, "Extras"), "the client download uses the folders")
+	})
 }
 
 // TestLink_RefusesPathThatIsNoFileOfTorrent: each hardlink target is a file of
@@ -579,4 +634,48 @@ func TestLink_FailsBetweenTwoFilesystems(t *testing.T) {
 	require.Equal(t, Failed, outcomes[0].Status)
 	require.ErrorIs(t, outcomes[0].Err, ErrDifferentFilesystems)
 	require.NoFileExists(t, filepath.Join(root, packName, episode1))
+	require.NoDirExists(t, filepath.Join(root, packName), "a failed link must not leave an empty pack folder")
+}
+
+// TestLink_CleanupKeepsFolderOfConcurrentLink: two clients can share an import root, and their imports to the same pack
+// can run at the same time. The cleanup of a call with no link must not remove the folder that the other call links
+// into.
+func TestLink_CleanupKeepsFolderOfConcurrentLink(t *testing.T) {
+	info := newPackInfo(t)
+	for range 300 {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "import")
+		source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+		missing := []PlannedLink{{Source: filepath.Join(dir, "library", "gone.mkv"), TorrentPath: episode1}}
+		present := []PlannedLink{{Source: source, TorrentPath: episode2}}
+
+		var wg sync.WaitGroup
+		var outcomes []Outcome
+		wg.Go(func() { New(info, PackFolderDestination(root)).Link(missing) })
+		wg.Go(func() { outcomes = New(info, PackFolderDestination(root)).Link(present) })
+		wg.Wait()
+
+		require.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
+	}
+}
+
+// TestLink_OtherImportRootDoesNotWait: a stalled filesystem must not block imports to an unrelated import root. The
+// test holds the lock of one root, as a stalled link stage does.
+func TestLink_OtherImportRootDoesNotWait(t *testing.T) {
+	dir := t.TempDir()
+	unlock := lockImportRoot(filepath.Join(dir, "stalled"))
+	defer unlock()
+	source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+	// newPackInfo uses require, so it runs on the test goroutine.
+	placement := New(newPackInfo(t), PackFolderDestination(filepath.Join(dir, "import")))
+
+	done := make(chan []Outcome)
+	go func() { done <- placement.Link([]PlannedLink{{Source: source, TorrentPath: episode1}}) }()
+
+	select {
+	case outcomes := <-done:
+		assert.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the link stage waits for the lock of another import root")
+	}
 }

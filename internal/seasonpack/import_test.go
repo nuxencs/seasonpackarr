@@ -173,12 +173,56 @@ func TestImport_RefusesRelativeImportRoot(t *testing.T) {
 
 	outcome := f.processor.Import(t.Context(), f.defaultClient(t), pack.name, pack.torrent)
 
-	require.EqualError(t, outcome.Err, domain.StatusFailedHardlink.String())
+	require.EqualError(t, outcome.Err, domain.StatusFailedHardlink.String()+`: import root "import" is not an absolute path`)
 	require.Equal(t, domain.StatusFailedHardlink, outcome.Status)
 	require.False(t, pack.client.ImportCalled, "the client must not get a relative save path")
 	entries, err := os.ReadDir(workDir)
 	require.NoError(t, err)
 	require.Empty(t, entries, "nothing must appear below the working directory")
+}
+
+// TestImport_FailedHardlinkNamesTheCause: the webhook sends the outcome error as the response error and the
+// notification error, so the text of a 440 must name the cause of the failed links.
+func TestImport_FailedHardlinkNamesTheCause(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the folder permission")
+	}
+	pack := newPack(t, "ReadOnlyRoot", 2, 2)
+	require.NoError(t, os.Chmod(pack.importDir, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(pack.importDir, 0o755) })
+	f := newFixture(pack.client)
+
+	outcome := f.processor.Import(t.Context(), f.defaultClient(t), pack.name, pack.torrent)
+
+	require.Equal(t, domain.StatusFailedHardlink, outcome.Status)
+	assert.ErrorContains(t, outcome.Err, domain.StatusFailedHardlink.String()+": ")
+	assert.ErrorIs(t, outcome.Err, os.ErrPermission)
+	assert.False(t, pack.client.ImportCalled)
+}
+
+// TestImport_FailedHardlinkBetweenTwoFilesystems: two Docker bind mounts put the client files and the import root on
+// two filesystems. The 440 must say so, and the failed import must leave no empty pack folder. The test needs a
+// second filesystem. Linux has /dev/shm as tmpfs, so the test runs in CI.
+func TestImport_FailedHardlinkBetweenTwoFilesystems(t *testing.T) {
+	other, err := os.MkdirTemp("/dev/shm", "seasonpack-")
+	if err != nil {
+		t.Skip("no /dev/shm for a second filesystem")
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(other) })
+	pack := newPack(t, "CrossDevice", 2, 2)
+	// A probe link that works shows one filesystem.
+	if os.Link(pack.source(1), filepath.Join(other, "probe.mkv")) == nil {
+		t.Skip("/dev/shm is on the filesystem of the temporary folder")
+	}
+	pack.client.ImportRoot = filepath.Join(other, "torrents")
+	f := newFixture(pack.client)
+
+	outcome := f.processor.Import(t.Context(), f.defaultClient(t), pack.name, pack.torrent)
+
+	require.Equal(t, domain.StatusFailedHardlink, outcome.Status)
+	assert.ErrorContains(t, outcome.Err, "the hardlink source and the import root are on different filesystems")
+	assert.NoDirExists(t, filepath.Join(pack.client.ImportRoot, pack.name))
+	assert.False(t, pack.client.ImportCalled)
 }
 
 func TestImport_RetryReusesExistingHardlinks(t *testing.T) {

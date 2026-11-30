@@ -111,7 +111,8 @@ func TestSearch_PageStops(t *testing.T) {
 }
 
 func TestSearch_CooldownsAcrossRuns(t *testing.T) {
-	const inCooldown = "indexer cooldown or Retry-After deadline has not elapsed"
+	// The bubble starts at 2000-01-01 00:00:00 UTC, and Retry-After is two hours.
+	const inCooldown = "indexer cooldown or Retry-After deadline has not elapsed; usable again at 2000-01-01T02:00:00Z"
 	for _, endpoint := range []struct{ name, path string }{{"search page", "/1/api"}, {"download", "/1/download"}} {
 		for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 			t.Run(fmt.Sprintf("%s %d", endpoint.name, status), func(t *testing.T) {

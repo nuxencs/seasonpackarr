@@ -58,8 +58,10 @@ func (h *webhookHandler) Routes(r *gin.RouterGroup) {
 func (h *webhookHandler) candidate(c *gin.Context) {
 	h.log.Info().Msg("starting season pack candidate check")
 
-	req, log, ok := h.decodeRequest(c)
-	if !ok {
+	// The candidate check sends no notifications.
+	req, log, outcome := h.decodeRequest(c)
+	if outcome.Err != nil {
+		abortWithError(c, outcome)
 		return
 	}
 
@@ -85,8 +87,10 @@ func (h *webhookHandler) candidate(c *gin.Context) {
 func (h *webhookHandler) match(c *gin.Context) {
 	h.log.Info().Msg("starting season pack match check")
 
-	req, log, ok := h.decodeRequest(c)
-	if !ok {
+	req, log, outcome := h.decodeRequest(c)
+	if outcome.Err != nil {
+		h.noti.send(log, outcome.Status, req.notification("Match", outcome.Err))
+		abortWithError(c, outcome)
 		return
 	}
 
@@ -114,8 +118,10 @@ func (h *webhookHandler) match(c *gin.Context) {
 func (h *webhookHandler) importPack(c *gin.Context) {
 	h.log.Info().Msg("starting season pack import")
 
-	req, log, ok := h.decodeRequest(c)
-	if !ok {
+	req, log, outcome := h.decodeRequest(c)
+	if outcome.Err != nil {
+		h.noti.send(log, outcome.Status, req.notification("Import", outcome.Err))
+		abortWithError(c, outcome)
 		return
 	}
 
@@ -136,21 +142,20 @@ func (h *webhookHandler) importPack(c *gin.Context) {
 }
 
 // decodeRequest reads the payload and returns it with the logger of the
-// request. An empty client name becomes "default". It writes the response of a
-// payload that it cannot decode.
-func (h *webhookHandler) decodeRequest(c *gin.Context) (webhookRequest, zerolog.Logger, bool) {
+// request. An empty client name becomes "default". A payload that it cannot
+// decode gives an outcome with status 470, an empty request, and the handler logger.
+func (h *webhookHandler) decodeRequest(c *gin.Context) (webhookRequest, zerolog.Logger, seasonpack.Outcome) {
 	var req webhookRequest
 	if err := json.NewDecoder(c.Request.Body).Decode(&req); err != nil {
 		h.log.Error().Err(err).Msgf("%s", domain.StatusDecodingError)
-		abortWithError(c, seasonpack.Outcome{Status: domain.StatusDecodingError, Err: err})
-		return webhookRequest{}, zerolog.Logger{}, false
+		return webhookRequest{}, h.log, seasonpack.Outcome{Status: domain.StatusDecodingError, Err: err}
 	}
 	if len(req.ClientName) == 0 {
 		req.ClientName = "default"
 		h.log.Info().Msg("no clientname defined. trying to use default client")
 	}
 	log := h.log.With().Str("release", req.Name).Str("clientname", req.ClientName).Logger()
-	return req, log, true
+	return req, log, seasonpack.Outcome{}
 }
 
 func (req webhookRequest) notification(action string, err error) domain.NotificationPayload {

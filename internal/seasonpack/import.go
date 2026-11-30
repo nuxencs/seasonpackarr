@@ -4,6 +4,7 @@
 package seasonpack
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -141,7 +142,8 @@ func (c *call) importLocked(ctx context.Context, torrentBytes []byte) Outcome {
 	c.logHardlinkStage(plan, hardlinkResult, hardlinkStarted)
 	achieved := Coverage{Reusable: hardlinkResult.linkedCount, Total: plan.totalEps}
 	if hardlinkResult.linkedCount == 0 {
-		return outcomeOf(domain.StatusFailedHardlink).withCoverage(achieved)
+		// The log has each failed link. The first cause goes to the response and the notification.
+		return outcomeOfError(domain.StatusFailedHardlink, hardlinkResult.firstErr).withCoverage(achieved)
 	}
 	if !achieved.meetsThreshold(c.cfg) {
 		return outcomeOf(domain.StatusBelowThreshold).withCoverage(achieved)
@@ -181,6 +183,8 @@ func (c *call) importLocked(ctx context.Context, torrentBytes []byte) Outcome {
 type hardlinkAttemptResult struct {
 	linkedCount   int
 	sourceMissing bool
+	// firstErr is the error of the first link that failed.
+	firstErr error
 }
 
 func (c *call) createPlanHardlinks(plan importPlan, importDestination placement.Destination) hardlinkAttemptResult {
@@ -195,6 +199,8 @@ func (c *call) createPlanHardlinks(plan importPlan, importDestination placement.
 			}
 			return event
 		}
+		// Only a failed link has an error.
+		result.firstErr = cmp.Or(result.firstErr, outcome.Err)
 		switch outcome.Status {
 		case placement.Linked:
 			withKind(c.log.Info()).Msgf("created or reused hardlink: source(%s), target(%s)", source, outcome.Target)

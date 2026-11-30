@@ -104,11 +104,60 @@ func TestMatch_RejectsPackWhenNoSourceIsOnDisk(t *testing.T) {
 	outcome := f.processor.Match(t.Context(), f.defaultClient(t), pack.name, TorrentBytes(pack.torrent))
 
 	require.Equal(t, domain.StatusFailedMatchToTorrentEps, outcome.Status)
-	require.EqualError(t, outcome.Err, domain.StatusFailedMatchToTorrentEps.String())
+	require.EqualError(t, outcome.Err, domain.StatusFailedMatchToTorrentEps.String()+": "+ErrNoSourceOnDisk.Error()+
+		"; check that seasonpackarr sees the client files at the paths that the client reports")
+	require.ErrorIs(t, outcome.Err, ErrNoSourceOnDisk)
 	require.Equal(t, Rejected, outcome.Class())
 	require.Equal(t, &Coverage{Reusable: 0, Total: 2}, outcome.Coverage)
 	dropped := f.log.Events(t).RequireField(t, "client episode file is not reusable", "source", pack.source(1))
 	assert.Equal(t, "missing", dropped["reason"])
+}
+
+// TestMatch_NamesMissingFilesOnlyWhenEachFileIsMissing: the path hint of a 445 is for the Docker path mismatch, where
+// the stat call of each client file fails. A file that is on disk with another size, or a client torrent with no
+// episode file name, gets the plain text.
+func TestMatch_NamesMissingFilesOnlyWhenEachFileIsMissing(t *testing.T) {
+	tests := []struct {
+		name     string
+		mutate   func(t *testing.T, pack packFixture)
+		wantHint bool
+	}{
+		{
+			name: "each file missing",
+			mutate: func(t *testing.T, pack packFixture) {
+				require.NoError(t, os.Remove(pack.source(1)))
+				require.NoError(t, os.Remove(pack.source(2)))
+			},
+			wantHint: true,
+		},
+		{
+			name: "one file missing and one download running",
+			mutate: func(t *testing.T, pack packFixture) {
+				require.NoError(t, os.Remove(pack.source(1)))
+				require.NoError(t, os.Truncate(pack.source(2), 0))
+			},
+		},
+		{
+			// A magnet torrent before its metadata loads, or a release in archives.
+			name: "no episode file name",
+			mutate: func(t *testing.T, pack packFixture) {
+				pack.client.FilesByHash["ep1"] = []torrentclient.File{{Name: "release.rar", Size: 1}}
+				pack.client.FilesByHash["ep2"] = []torrentclient.File{{Name: "release.r00", Size: 1}}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pack := newPack(t, "Hint", 2, 2)
+			tt.mutate(t, pack)
+			f := newFixture(pack.client)
+
+			outcome := f.processor.Match(t.Context(), f.defaultClient(t), pack.name, TorrentBytes(pack.torrent))
+
+			require.Equal(t, domain.StatusFailedMatchToTorrentEps, outcome.Status)
+			assert.Equal(t, tt.wantHint, errors.Is(outcome.Err, ErrNoSourceOnDisk), outcome.Err)
+		})
+	}
 }
 
 // The client moves episodes between the candidate check and the match. The

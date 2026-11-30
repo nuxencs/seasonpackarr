@@ -424,7 +424,8 @@ seasonpackarr compares the show title of a file name with the show title of the 
 
 A hardlink cannot go from one filesystem to another. Each source folder must be on the filesystem of the import root
 of its client. When they are on different filesystems, the import fails for those files, and the error text says that
-the hardlink source and the import root are on different filesystems.
+the hardlink source and the import root are on different filesystems. When no link works, the import removes the empty
+pack folder that it made.
 
 With Docker, a hardlink also cannot go from one bind mount to another, even on the same disk. Mount one parent folder
 that holds the source folders and the import root, for example `/data`, and use paths below it:

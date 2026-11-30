@@ -45,8 +45,10 @@ func TestBegin_ErrorClasses(t *testing.T) {
 	}{
 		{"invalid interval", func(s *domain.Search) { s.RequestInterval = "soon" }, false, discovery.ErrInvalidSettings, "invalid search.requestInterval"},
 		{"negative interval", func(s *domain.Search) { s.RequestInterval = "-1s" }, false, discovery.ErrInvalidSettings, "invalid search.requestInterval"},
-		{"invalid url", func(s *domain.Search) { s.ProwlarrURL = "ftp://prowlarr.invalid" }, false, discovery.ErrInvalidSettings, "Prowlarr URL must be an HTTP(S) base URL without credentials, query, or fragment"},
-		{"missing api key", func(s *domain.Search) { s.APIKey = "" }, false, discovery.ErrInvalidSettings, "Prowlarr API key is required"},
+		// The config load accepts a service without search settings, so the discovery run names the missing keys.
+		{"no search settings", func(s *domain.Search) { s.ProwlarrURL, s.APIKey = "", "" }, false, discovery.ErrInvalidSettings, "search.prowlarrURL (SEASONPACKARR__SEARCH_PROWLARR_URL) is required for a discovery run"},
+		{"invalid url", func(s *domain.Search) { s.ProwlarrURL = "ftp://prowlarr.invalid" }, false, discovery.ErrInvalidSettings, "search.prowlarrURL (SEASONPACKARR__SEARCH_PROWLARR_URL): Prowlarr URL must be an HTTP(S) base URL without credentials, query, or fragment"},
+		{"missing api key", func(s *domain.Search) { s.APIKey = " " }, false, discovery.ErrInvalidSettings, "search.apiKey (SEASONPACKARR__SEARCH_API_KEY) is required for a discovery run"},
 		{"closed store", func(*domain.Search) {}, true, discovery.ErrDatabase, "could not access database; check service logs"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -81,19 +83,22 @@ func TestBegin_ConnectionChangeResetsCooldowns(t *testing.T) {
 		"api key": func(f *sourceFixture) { f.settings.APIKey = "other-key"; f.prowlarr.apiKey = "other-key" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newSourceFixture(t)
-			f.prowlarr.respond = func(*http.Request) *http.Response { return cooldownResponse(http.StatusServiceUnavailable, "7200") }
-			f.indexers(t, discovery.KindSearch)
-			f.prowlarr.respond = nil
-			_, failures := f.indexers(t, discovery.KindSearch)
-			require.Equal(t, []discovery.Failure{{Reason: "Prowlarr cooldown is still active"}}, failures)
+			synctest.Test(t, func(t *testing.T) {
+				f := newSourceFixture(t)
+				f.prowlarr.respond = func(*http.Request) *http.Response { return cooldownResponse(http.StatusServiceUnavailable, "7200") }
+				f.indexers(t, discovery.KindSearch)
+				f.prowlarr.respond = nil
+				_, failures := f.indexers(t, discovery.KindSearch)
+				// The bubble starts at 2000-01-01 00:00:00 UTC, and Retry-After is two hours.
+				require.Equal(t, []discovery.Failure{{Reason: "Prowlarr cooldown is still active; usable again at 2000-01-01T02:00:00Z"}}, failures)
 
-			change(f)
-			ids, failures := f.indexers(t, discovery.KindSearch)
+				change(f)
+				ids, failures := f.indexers(t, discovery.KindSearch)
 
-			assert.Equal(t, []int{2, 1}, ids)
-			assert.Empty(t, failures)
-			assert.Equal(t, 2, f.requestCount())
+				assert.Equal(t, []int{2, 1}, ids)
+				assert.Empty(t, failures)
+				assert.Equal(t, 2, f.requestCount())
+			})
 		})
 	}
 }
