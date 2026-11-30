@@ -36,6 +36,34 @@ func TestNewSeasonPack(t *testing.T) {
 	}
 }
 
+// The compare table sets the country tag directly. These cases check the tags that the parser reads from real names.
+func TestSeasonPackCompare_CountryTagsOfNames(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		pack  string
+		other string
+		want  Relation
+	}{
+		{name: "US and USA", pack: "The.Office.US.S01.1080p.BluRay.x264-ROVERS", other: "The.Office.USA.S01E01.1080p.BluRay.x264-ROVERS", want: Compatible},
+		{name: "Sonarr country tag", pack: "The.Office.US.S01.1080p.BluRay.x264-ROVERS", other: "The Office (US) - S01E01 - Pilot [Bluray-1080p][DTS 5.1][x264]-ROVERS.mkv", want: Compatible},
+		{name: "US and UK", pack: "The.Office.US.S01.1080p.BluRay.x264-ROVERS", other: "The.Office.UK.S01E01.1080p.BluRay.x264-ROVERS", want: OtherSeason},
+		{name: "no tag", pack: "The.Office.US.S01.1080p.BluRay.x264-ROVERS", other: "The.Office.S01E01.1080p.BluRay.x264-ROVERS", want: Compatible},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			pack, ok := NewSeasonPack(new(rls.ParseString(tt.pack)), domain.FuzzyMatching{})
+			require.True(t, ok)
+
+			relation, _ := pack.Compare(new(rls.ParseString(tt.other)))
+
+			assert.Equal(t, tt.want, relation, "%s against %s", tt.other, tt.pack)
+		})
+	}
+}
+
 func TestSeasonPackCompare(t *testing.T) {
 	t.Parallel()
 

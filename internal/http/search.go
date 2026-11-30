@@ -293,7 +293,7 @@ func (r *searchRunner) discover(ctx context.Context, req SearchRequest, rss bool
 	return report, nil
 }
 
-// seasonSearchKeyOf gives the search group of r: its show title with the title rule of the season, and its season
+// seasonSearchKeyOf gives the search group key of r: its show title with the title rule of the season, and its season
 // number. The key has no year and no country tag, like the query, so the candidate check of each listing applies them.
 func seasonSearchKeyOf(r *rls.Release) seasonSearchKey {
 	return seasonSearchKey{Title: release.NormalizeTitle(r.Title), Season: r.Series}

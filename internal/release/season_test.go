@@ -127,6 +127,13 @@ func TestSeasonKeyOf(t *testing.T) {
 			b:             "Show 12 S03 1080p WEB-DL DDP 5.1 H.264-GRP",
 			fuzzyMatching: domain.FuzzyMatching{SkipYearCompare: true},
 		},
+		// The key has no country tag. SeasonPack.Compare keeps two different tags apart.
+		{
+			name: "country tags share one key",
+			a:    "The.Office.US.S01.1080p.BluRay.x264-ROVERS",
+			b:    "The.Office.UK.S01E01.1080p.BluRay.x264-ROVERS",
+			same: true,
+		},
 		{
 			name:          "ampersand and the word and",
 			a:             "Will & Grace (1998) - S11E01 - Title [AMZN WEBDL-1080p][EAC3 5.1][h264]-NTb.mkv",
