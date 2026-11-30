@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -93,8 +94,10 @@ var startClient = &http.Client{
 
 // startRun is one start command that runs in-process until its context ends.
 type startRun struct {
-	port   int
-	cancel context.CancelFunc
+	port int
+	// clientHost is the address that the test requests go to.
+	clientHost string
+	cancel     context.CancelFunc
 	// finished closes when execute returns. Its close orders the writes of the result fields before the reads.
 	finished       chan struct{}
 	code           int
@@ -111,7 +114,7 @@ func launchStart(t *testing.T, dir string, port int, environ []string) *startRun
 		args = append(args, "--config", dir)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	run := &startRun{port: port, cancel: cancel, finished: make(chan struct{})}
+	run := &startRun{port: port, clientHost: "127.0.0.1", cancel: cancel, finished: make(chan struct{})}
 	go func() {
 		defer close(run.finished)
 		var stdout, stderr bytes.Buffer
@@ -182,7 +185,7 @@ func (r *startRun) post(t *testing.T, token string) int {
 // send returns the status code of the response, or 0 when no server answers.
 func (r *startRun) send(t *testing.T, method, path, token string) int {
 	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), method, fmt.Sprintf("http://127.0.0.1:%d%s", r.port, path), nil)
+	request, err := http.NewRequestWithContext(t.Context(), method, "http://"+net.JoinHostPort(r.clientHost, strconv.Itoa(r.port))+path, nil)
 	require.NoError(t, err)
 	if token != "" {
 		request.Header.Set("X-API-Token", token)
@@ -209,6 +212,7 @@ func waitFor(timeout time.Duration, condition func() bool) bool {
 
 // logEvent is the part of a log file line that the tests read.
 type logEvent struct {
+	Level             string   `json:"level"`
 	Message           string   `json:"message"`
 	ClientName        string   `json:"clientname"`
 	Clients           []string `json:"clients"`
@@ -410,6 +414,107 @@ func TestStartCommand_ServesAuthenticatedEndpoint(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, run.post(t, "wrong-token"))
 	assert.Equal(t, domain.StatusDecodingError.Code(), run.post(t, startTestToken))
 	assert.FileExists(t, filepath.Join(dir, "seasonpackarr.db"))
+}
+
+// withHost returns config with its service host set to host.
+func withHost(t *testing.T, config, host string) string {
+	t.Helper()
+	require.Contains(t, config, "host: 127.0.0.1\n")
+	return strings.Replace(config, "host: 127.0.0.1\n", fmt.Sprintf("host: %q\n", host), 1)
+}
+
+// requireIPv6Loopback skips the test where the machine has no IPv6 loopback.
+func requireIPv6Loopback(t *testing.T) {
+	t.Helper()
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	require.NoError(t, listener.Close())
+}
+
+// The default config listens on the wildcard host 0.0.0.0. An IPv6 host works with and without brackets.
+func TestStartCommand_ServesOnEachHostForm(t *testing.T) {
+	tests := []struct {
+		host, clientHost string
+		ipv6             bool
+	}{
+		{host: "127.0.0.1", clientHost: "127.0.0.1"},
+		{host: "0.0.0.0", clientHost: "127.0.0.1"},
+		{host: "", clientHost: "127.0.0.1"},
+		{host: "::", clientHost: "::1", ipv6: true},
+		{host: "::1", clientHost: "::1", ipv6: true},
+		{host: "[::]", clientHost: "::1", ipv6: true},
+		{host: "[::1]", clientHost: "::1", ipv6: true},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("host %q", tt.host), func(t *testing.T) {
+			if tt.ipv6 {
+				requireIPv6Loopback(t)
+			}
+			dir := t.TempDir()
+			port := reservePort(t)
+			writeConfig(t, dir, withHost(t, newStartConfig(port, startTestToken, filepath.Join(dir, "seasonpackarr.log"), "  {}\n"), tt.host))
+
+			run := launchStart(t, dir, port, nil)
+			run.clientHost = tt.clientHost
+			run.requireServes(t)
+
+			assert.Equal(t, http.StatusUnauthorized, run.post(t, ""))
+		})
+	}
+}
+
+// A program that holds only the IPv6 port leaves IPv4 free, so a wildcard host must still serve with tcp4.
+func TestStartCommand_ServesOnIPv4WhenOnlyTheIPv6PortIsInUse(t *testing.T) {
+	held, err := new(net.ListenConfig).Listen(t.Context(), "tcp6", "[::]:0")
+	if err != nil {
+		t.Skipf("no IPv6 listener: %v", err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	port := held.Addr().(*net.TCPAddr).Port
+	dir := t.TempDir()
+	writeConfig(t, dir, withHost(t, newStartConfig(port, startTestToken, filepath.Join(dir, "seasonpackarr.log"), "  {}\n"), "0.0.0.0"))
+
+	run := runStart(t, dir, port)
+
+	assert.Equal(t, http.StatusUnauthorized, run.post(t, ""))
+}
+
+// A second instance, or another program, on the port must stop start with one error that names the address, the
+// cause, and the fix. Start must not retry the listen, so the log has no listen failure of its own.
+func TestStartCommand_NamesPortInUseAndTheFix(t *testing.T) {
+	tests := []struct {
+		host, held, wantAddress string
+		ipv6                    bool
+	}{
+		{host: "127.0.0.1", held: "127.0.0.1:0", wantAddress: "127.0.0.1:%d"},
+		{host: "::1", held: "[::1]:0", wantAddress: "[::1]:%d", ipv6: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			if tt.ipv6 {
+				requireIPv6Loopback(t)
+			}
+			held, err := new(net.ListenConfig).Listen(t.Context(), "tcp", tt.held)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = held.Close() })
+			port := held.Addr().(*net.TCPAddr).Port
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "seasonpackarr.log")
+			writeConfig(t, dir, withHost(t, newStartConfig(port, startTestToken, logPath, "  {}\n"), tt.host))
+
+			run := launchStart(t, dir, port, nil)
+
+			require.Equal(t, 1, run.wait(t), run.stderr)
+			assert.Equal(t, "Error: listen tcp "+fmt.Sprintf(tt.wantAddress, port)+
+				": bind: address already in use; stop the other program on this port, or set port (SEASONPACKARR__PORT) to a free port\n",
+				run.stderr)
+			assert.False(t, hasLogEvent(t, logPath, func(event logEvent) bool {
+				return event.Level == "error" || event.Level == "warn"
+			}), "start logged the listen failure in addition to its error")
+		})
+	}
 }
 
 // TestStartCommand_KeepsDatabaseInDataDirectoryOfItsEnvironment: without a config file and a config directory, the
