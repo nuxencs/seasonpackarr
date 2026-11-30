@@ -506,8 +506,16 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 			}
 			actualPath = defaultSavePath
 		} else {
+			// A policy with a download path sends the save path itself, so it
+			// keeps the folder of earlier versions: below the parent, raw name.
 			var err error
-			actualPath, err = q.resolveCategorySavePath(ctx, q.policy.Category, categories, preferences)
+			rules := categoryPathRules{followParent: true}
+			if categoryOnly {
+				if rules, err = q.qbitCategoryPathRules(q.policy.Category, categories, preferences); err != nil {
+					return placement.Destination{}, err
+				}
+			}
+			actualPath, err = q.resolveCategorySavePath(ctx, q.policy.Category, categories, rules)
 			if err != nil {
 				return placement.Destination{}, err
 			}
@@ -535,10 +543,42 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 	return placement.PackFolderDestination(root), nil
 }
 
-// resolveCategorySavePath returns the save path that qBittorrent gives a
-// torrent of the category under Auto TMM. It follows Session::categorySavePath
-// of each supported version, so the hardlinks go where qBittorrent looks.
-func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName string, categories map[string]qbittorrent.Category, preferences qbittorrent.AppPreferences) (string, error) {
+// categoryPathRules build the path of a category without its own save path.
+type categoryPathRules struct {
+	followParent bool // a subcategory goes below the path of its parent category
+	validPath    bool // each run of :?"*<>| in a name becomes one space
+}
+
+// qbitCategoryPathRules returns the rules of Session::categorySavePath of the
+// connected qBittorrent, so the hardlinks go where qBittorrent looks.
+func (q *qbitClient) qbitCategoryPathRules(categoryName string, categories map[string]qbittorrent.Category, preferences qbittorrent.AppPreferences) (categoryPathRules, error) {
+	rules := categoryPathRules{validPath: true}
+	// The parent walk changes the path only below an ancestor with its own
+	// save path, so only then does the version need a read.
+	if strings.TrimSpace(categories[categoryName].SavePath) != "" || !hasAncestorSavePath(categoryName, categories) {
+		return rules, nil
+	}
+	var err error
+	rules.followParent, err = q.followsParentCategory(preferences)
+	return rules, err
+}
+
+func hasAncestorSavePath(categoryName string, categories map[string]qbittorrent.Category) bool {
+	for name := categoryName; ; {
+		parent, _, found := strings.CutLast(name, "/")
+		if !found {
+			return false
+		}
+		if strings.TrimSpace(categories[parent].SavePath) != "" {
+			return true
+		}
+		name = parent
+	}
+}
+
+// resolveCategorySavePath returns the save path of a torrent of the category
+// under Auto TMM, built with the given rules.
+func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName string, categories map[string]qbittorrent.Category, rules categoryPathRules) (string, error) {
 	defaultSavePath := func() (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -551,26 +591,6 @@ func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName s
 			return "", err
 		}
 		return path, nil
-	}
-
-	// The parent walk changes the path only below an ancestor with its own
-	// save path, so only then does the version need a read.
-	followParent := false
-	if strings.TrimSpace(categories[categoryName].SavePath) == "" {
-		for name := categoryName; ; {
-			parent, _, found := strings.CutLast(name, "/")
-			if !found {
-				break
-			}
-			if strings.TrimSpace(categories[parent].SavePath) != "" {
-				var err error
-				if followParent, err = q.followsParentCategory(preferences); err != nil {
-					return "", err
-				}
-				break
-			}
-			name = parent
-		}
 	}
 
 	var resolve func(string) (string, error)
@@ -592,7 +612,7 @@ func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName s
 		}
 
 		parent, child := "", name
-		if followParent {
+		if rules.followParent {
 			if before, after, found := strings.CutLast(name, "/"); found {
 				parent, child = before, after
 			}
@@ -602,7 +622,10 @@ func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName s
 		if err != nil {
 			return "", err
 		}
-		return filepath.Join(basePath, qbitInvalidPathChars.ReplaceAllString(child, " ")), nil
+		if rules.validPath {
+			child = qbitInvalidPathChars.ReplaceAllString(child, " ")
+		}
+		return filepath.Join(basePath, child), nil
 	}
 
 	return resolve(categoryName)

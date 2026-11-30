@@ -70,11 +70,14 @@ For a category without its own save path, it follows `categorySavePath` of
 qBittorrent: each run of the characters `:?"*<>|` in the name becomes one
 space, and a subcategory `parent/child` goes below the path of its parent only
 from qBittorrent 5.0 with subcategories on, and always from 5.2 (WebAPI 2.15).
-In other cases, the folder is `<default save path>/parent/child`. seasonpackarr reads
-the WebAPI version only when an ancestor category has its own save path,
-because only then do the two rules give different folders.
+In other cases, the folder is `<default save path>/parent/child`.
+seasonpackarr reads the WebAPI version only when an ancestor category has its
+own save path, because only then do the two rules give different folders.
 `TestQbitDaemon_ImportDestinationMatchesCategoryPath` checks this against each
-supported version.
+supported version. qBittorrent before 4.5 also removes the spaces at the ends
+of the name, and seasonpackarr does not copy this.
+A policy with a download path sends its save path, so it keeps the folder of
+earlier seasonpackarr versions: below the parent, with the name unchanged.
 An explicit save or download path also sends the resolved final save path,
 which opts that torrent out of Auto TMM.
 

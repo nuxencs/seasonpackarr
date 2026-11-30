@@ -221,7 +221,9 @@ func TestQbitDaemon_ImportDestinationMatchesCategoryPath(t *testing.T) {
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
 					require.NoError(t, raw.CreateCategory(tt.category, ""))
-					t.Cleanup(func() { assert.NoError(t, raw.RemoveCategories([]string{tt.category}), "remove category") })
+					// qBittorrent can create the parent of a subcategory. Removing a missing category is no error.
+					parentOf, _, _ := strings.CutLast(tt.category, "/")
+					t.Cleanup(func() { assert.NoError(t, raw.RemoveCategories([]string{tt.category, parentOf}), "remove categories") })
 					c := newQbitDaemonClient(t, domain.ImportPolicy{Category: tt.category})
 					destination, err := c.ImportDestination(t.Context())
 					require.NoError(t, err)

@@ -598,26 +598,47 @@ func TestQbitImportDestination_ImplicitCategoryPathMatchesQbit(t *testing.T) {
 // decides the folder of a subcategory only when an ancestor has its own save
 // path. A failed version read must not fail the other subcategories.
 func TestQbitImportDestination_ReadsVersionOnlyBelowParentSavePath(t *testing.T) {
-	newClient := func(category string, parentPath string) *qbitClient {
+	newClient := func(parentPath string) *qbitClient {
 		return newTestQbitClient(&fakeQbitAPI{
 			categories: map[string]qbittorrent.Category{
-				"tv":     {Name: "tv", SavePath: parentPath},
-				"tv/a":   {Name: "tv/a"},
-				category: {Name: category},
+				"tv":      {Name: "tv", SavePath: parentPath},
+				"tv/a":    {Name: "tv/a"},
+				"tv/a/hd": {Name: "tv/a/hd"},
 			},
 			defaultSave: "/downloads",
 			preferences: qbittorrent.AppPreferences{AutoTmmEnabled: true},
 			versionErr:  stderrors.New("connection refused"),
-		}, domain.ImportPolicy{Category: category})
+		}, domain.ImportPolicy{Category: "tv/a/hd"})
 	}
 
-	destination, err := newClient("tv/a/hd", "").ImportDestination(t.Context())
+	destination, err := newClient("").ImportDestination(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, placement.PackFolderDestination(normalizePath("/downloads/tv/a/hd")), destination)
 
-	_, err = newClient("tv/a/hd", "/data/television").ImportDestination(t.Context())
+	_, err = newClient("/data/television").ImportDestination(t.Context())
 	require.ErrorContains(t, err, "could not read qbittorrent WebAPI version")
 	assert.Equal(t, domain.StatusImportConfigError, ImportStatusCode(err))
+}
+
+// TestQbitImportDestination_DownloadPathKeepsCategoryFolder: a policy with a
+// download path sends the save path to qBittorrent, so the folder stays as in
+// earlier versions, below the parent and with the raw name, on each version.
+func TestQbitImportDestination_DownloadPathKeepsCategoryFolder(t *testing.T) {
+	for _, apiVersion := range []string{"2.8.2", "2.9.3", "2.11.4", "2.15.1"} {
+		t.Run(apiVersion, func(t *testing.T) {
+			q := newTestQbitClient(&fakeQbitAPI{
+				categories: map[string]qbittorrent.Category{
+					"tv":      {Name: "tv", SavePath: "/data/television"},
+					"tv/hd:x": {Name: "tv/hd:x"},
+				},
+				apiVersion: apiVersion,
+			}, domain.ImportPolicy{Category: "tv/hd:x", DownloadPath: "/incomplete", ContentLayout: "subfolder"})
+
+			destination, err := q.ImportDestination(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, placement.PackFolderDestination(normalizePath("/data/television/hd:x")), destination)
+		})
+	}
 }
 
 func TestQbitImportDestination_UsesConfiguredContentLayout(t *testing.T) {
