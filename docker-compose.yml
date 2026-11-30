@@ -6,46 +6,48 @@ services:
     user: ${PUID}:${PGID} #UID and GID
     ports:
       - "127.0.0.1:42069:42069"
+    # Set your settings in /config/config.yaml. A variable below overrides the same setting in config.yaml, also when
+    # seasonpackarr reloads config.yaml. Uncomment a variable only when you want it to override config.yaml.
     environment:
       # Core settings
-      SEASONPACKARR__DISABLE_CONFIG_FILE: false # set to true to not rely on config.yaml
-      SEASONPACKARR__HOST: 0.0.0.0
-      SEASONPACKARR__PORT: 42069
-      SEASONPACKARR__API_TOKEN:
+      SEASONPACKARR__DISABLE_CONFIG_FILE: false # set to true to use only these variables, not config.yaml
+      # SEASONPACKARR__HOST: 0.0.0.0
+      # SEASONPACKARR__PORT: 42069
+      # SEASONPACKARR__API_TOKEN: <api-token> # create one with: docker exec seasonpackarr seasonpackarr gen-token
 
       # Logging settings
-      SEASONPACKARR__LOG_LEVEL: DEBUG
-      SEASONPACKARR__LOG_PATH:
-      SEASONPACKARR__LOG_MAX_SIZE: 50
-      SEASONPACKARR__LOG_MAX_BACKUPS: 3
+      # SEASONPACKARR__LOG_LEVEL: DEBUG
+      # SEASONPACKARR__LOG_PATH:
+      # SEASONPACKARR__LOG_MAX_SIZE: 50
+      # SEASONPACKARR__LOG_MAX_BACKUPS: 3
 
       # Feature settings
-      SEASONPACKARR__SMART_MODE: false
-      SEASONPACKARR__SMART_MODE_THRESHOLD: 0.75
+      # SEASONPACKARR__SMART_MODE: false
+      # SEASONPACKARR__SMART_MODE_THRESHOLD: 0.75
 
       # Fuzzy matching settings
-      SEASONPACKARR__FUZZY_MATCHING_SKIP_REPACK_COMPARE: false
-      SEASONPACKARR__FUZZY_MATCHING_SIMPLIFY_HDR_COMPARE: false
-      SEASONPACKARR__FUZZY_MATCHING_SIMPLIFY_WEB_COMPARE: false
-      SEASONPACKARR__FUZZY_MATCHING_SKIP_YEAR_COMPARE: false
+      # SEASONPACKARR__FUZZY_MATCHING_SKIP_REPACK_COMPARE: false
+      # SEASONPACKARR__FUZZY_MATCHING_SIMPLIFY_HDR_COMPARE: false
+      # SEASONPACKARR__FUZZY_MATCHING_SIMPLIFY_WEB_COMPARE: false
+      # SEASONPACKARR__FUZZY_MATCHING_SKIP_YEAR_COMPARE: false
 
       # Notification settings
-      SEASONPACKARR__NOTIFICATIONS_DISCORD:
-      SEASONPACKARR__NOTIFICATIONS_SHOUTRRR: # Shoutrrr URLs separated by spaces
-      SEASONPACKARR__NOTIFICATIONS_NOTIFICATION_LEVEL: MATCH,ERROR
+      # SEASONPACKARR__NOTIFICATIONS_DISCORD:
+      # SEASONPACKARR__NOTIFICATIONS_SHOUTRRR: # Shoutrrr URLs separated by spaces
+      # SEASONPACKARR__NOTIFICATIONS_NOTIFICATION_LEVEL: MATCH,ERROR
 
       # Client settings (can have multiple clients by changing DEFAULT to another name)
-      SEASONPACKARR__CLIENTS_DEFAULT_TYPE: qbittorrent # "qbittorrent", "transmission", "deluge-v1", or "deluge-v2"
-      SEASONPACKARR__CLIENTS_DEFAULT_HOST: 127.0.0.1
-      SEASONPACKARR__CLIENTS_DEFAULT_PORT: 8080
-      SEASONPACKARR__CLIENTS_DEFAULT_USERNAME: admin
-      SEASONPACKARR__CLIENTS_DEFAULT_PASSWORD: adminadmin
-      SEASONPACKARR__CLIENTS_DEFAULT_APIKEY:
+      # SEASONPACKARR__CLIENTS_DEFAULT_TYPE: qbittorrent # "qbittorrent", "transmission", "deluge-v1", or "deluge-v2"
+      # SEASONPACKARR__CLIENTS_DEFAULT_HOST: qbittorrent # the client container name; 127.0.0.1 is this container
+      # SEASONPACKARR__CLIENTS_DEFAULT_PORT: 8080
+      # SEASONPACKARR__CLIENTS_DEFAULT_USERNAME: admin
+      # SEASONPACKARR__CLIENTS_DEFAULT_PASSWORD: <password>
+      # SEASONPACKARR__CLIENTS_DEFAULT_APIKEY:
 
       # Import policy (how /api/import re-imports the season pack into the client)
-      SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_SAVE_PATH: # final import destination; required for qBittorrent unless IMPORT_CATEGORY is set
-      SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_CATEGORY: # qBittorrent only
-      SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_TAGS: seasonpackarr
+      # SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_SAVE_PATH: # final import destination; required for qBittorrent unless IMPORT_CATEGORY is set
+      # SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_CATEGORY: # qBittorrent only
+      # SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_TAGS: seasonpackarr
       # SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_DOWNLOAD_PATH: # qBittorrent only
       # SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_CONTENT_LAYOUT: subfolder # qBittorrent only
 

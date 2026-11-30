@@ -10,9 +10,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nuxencs/seasonpackarr/internal/release"
 	"github.com/nuxencs/seasonpackarr/internal/state"
-
-	"github.com/autobrr/rls"
 )
 
 // waitTime is the time after an answered query of a search group to one
@@ -58,9 +57,9 @@ type queryKey struct {
 }
 
 // searchGroup is the key of the search group of query. The search code groups
-// by the normalized title, so each title of a group gives the same key.
+// with release.NormalizeTitle too, so each title of a group gives the same key.
 func searchGroup(query Query) state.SearchGroup {
-	return state.SearchGroup{Title: rls.MustNormalize(query.Title), Season: query.Season}
+	return state.SearchGroup{Title: release.NormalizeTitle(query.Title), Season: query.Season}
 }
 
 // Plan returns the due search groups of a search run, longest wait first. A query

@@ -4,7 +4,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nuxencs/seasonpackarr/internal/domain"
@@ -30,8 +32,15 @@ func validateSearch(search domain.Search) error {
 	if search.ProwlarrURL == "" && search.APIKey == "" && interval == 0 {
 		return nil
 	}
+	if search.ProwlarrURL == "" {
+		return errors.New("search.prowlarrURL (SEASONPACKARR__SEARCH_PROWLARR_URL) is required when search.apiKey or search.rssInterval is set")
+	}
+	// The client rejects a blank key too. It is checked here, so that the error below is always about the URL.
+	if strings.TrimSpace(search.APIKey) == "" {
+		return errors.New("search.apiKey (SEASONPACKARR__SEARCH_API_KEY) is required when search.prowlarrURL or search.rssInterval is set")
+	}
 	if _, err := prowlarr.New(search.ProwlarrURL, search.APIKey, spacing, nil); err != nil {
-		return fmt.Errorf("search: %w", err)
+		return fmt.Errorf("search.prowlarrURL (SEASONPACKARR__SEARCH_PROWLARR_URL): %w", err)
 	}
 	return nil
 }

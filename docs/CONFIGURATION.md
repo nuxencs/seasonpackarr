@@ -8,12 +8,16 @@ This page lists every setting and explains the settings that need a decision. Fo
 
 ## Config file location
 
-`seasonpackarr start --config <dir>` uses `<dir>/config.yaml` and creates it when it is missing. Docker and the systemd
-service always pass `--config`. Without `--config`, seasonpackarr uses the first file it finds:
+`seasonpackarr start --config <dir>` uses `<dir>/config.yaml` and creates it when it is missing. `--config` takes the
+directory, not the path of `config.yaml`. A path that names a file, such as `--config /etc/seasonpackarr/config.yaml`,
+stops the start. Docker and the systemd service always pass `--config`. Without `--config`, seasonpackarr uses the first
+file it finds:
 
 1. `./config.yaml`
 2. `~/.config/seasonpackarr/config.yaml`
 3. `~/.seasonpackarr/config.yaml`
+
+When none of these files exists, the start stops. The error names the paths that seasonpackarr searched.
 
 In Docker, the working directory is `/config`, so a command that you run with `docker exec` finds `/config/config.yaml`.
 
@@ -372,7 +376,7 @@ never a wrong hardlink.
 | Format | Example file name | Result |
 | --- | --- | --- |
 | Scene style | `Series.Title.S01E02.1080p.WEB-DL.DDP5.1.H.264-GRP.mkv` | Matches a pack such as `Series.Title.S01.1080p.WEB-DL.DDP5.1.H.264-GRP`. |
-| TRaSH naming format | `Series Title (2023) - S01E02 - Episode Title [AMZN WEBDL-1080p][DV HDR10][EAC3 5.1][h265]-GRP.mkv` | Matches a pack with the same resolution, source, release group, HDR formats, and streaming service, such as `Series.Title.2023.S01.1080p.AMZN.WEB-DL.DDP5.1.DV.HDR10.H.265-GRP`. For a pack name with no year, see [Years in file names](#years-in-file-names). |
+| TRaSH naming format | `Series Title (2023) - S01E02 - Episode Title [AMZN WEBDL-1080p][DV HDR10][EAC3 5.1][h265]-GRP.mkv` | Matches a pack with the same resolution, source, release group, HDR formats, and streaming service, such as `Series.Title.2023.S01.1080p.AMZN.WEB-DL.DDP5.1.DV.HDR10.H.265-GRP`. For a pack name with no year, see [Years in file names](#years-in-file-names). Sonarr writes `WEBDL` also for a `WEB` release, and the HDR format from the media info. For a pack with the source `WEB` or the HDR format `HDR`, see [Sources and HDR formats in file names](#sources-and-hdr-formats-in-file-names). |
 | Default Sonarr format | `Series Title (2023) - S01E02 - Episode Title WEBDL-1080p.mkv` | No match. The name has no release group, and seasonpackarr reads `1080p` as the release group and finds no resolution. Use a naming format with the release group, for example the TRaSH format. |
 | Obfuscated name | `a3f9c1e07b2d4e8f9a0b.mkv` | Ignored. The name has no episode. |
 
@@ -382,6 +386,39 @@ A file name with a year (`Series Title (2023) - S01E02 ...`) is of another seaso
 (`Series.Title.S01...`). To let such files match, set
 [`fuzzyMatching.skipYearCompare`](#fuzzy-matching) to `true`. The setting is global: it applies to the torrents of
 each client too, and not only to the files of source folders.
+
+### Sources and HDR formats in file names
+
+Sonarr writes the quality and the HDR formats in the file name, and not the words of the release name:
+
+- Sonarr writes the quality `WEBDL-1080p` for a `WEB` release and for a `WEB-DL` release. Most scene TV packs have the
+  source `WEB` (`Series.Title.S01.1080p.WEB.h264-GRP`), so the file `... [WEBDL-1080p] ...` does not match them. To let
+  such files match, set [`fuzzyMatching.simplifyWebCompare`](#fuzzy-matching) to `true`.
+- Sonarr writes the HDR format from the media info of the file, for example `[HDR10]`. A scene pack name often has only
+  `HDR` (`Series.Title.S01.2160p.WEB.H265.HDR-GRP`). To let such files match, set
+  [`fuzzyMatching.simplifyHdrCompare`](#fuzzy-matching) to `true`.
+
+With the TRaSH naming format, set both, and `skipYearCompare` for the year:
+
+```yaml
+fuzzyMatching:
+  skipYearCompare: true
+  simplifyWebCompare: true
+  simplifyHdrCompare: true
+```
+
+These settings are global too: they apply to the torrents of each client, and not only to the files of source folders.
+
+### Show titles in file names
+
+seasonpackarr compares the show title of a file name with the show title of the pack name:
+
+- Two different country tags are two shows. `The Office (US)` matches `The.Office.US.S01...`, and does not match
+  `The.Office.UK.S01...`. The tags `US` and `USA` are one country. A name with no country tag matches a name with
+  one, because it can be either show: `House of Cards (US) (2013)` matches `House.of.Cards.2013.S01...`. The release
+  parser also reads `AUS`, `CAN`, `GER`, `JPN`, and some other tags in upper case as country tags.
+- A standalone `&` matches the word `and`. `Will & Grace (1998) - S11E01 ...` matches `Will.and.Grace.S11...`. An `&`
+  with no spaces (`Will&Grace`) is part of a word and does not match `and`.
 
 ### One filesystem
 
@@ -485,7 +522,7 @@ With no destination, it sends no notifications.
 | --- | --- | --- |
 | `notifications.discord` | empty | Discord webhook URL. Notifications to it are Discord embeds. |
 | `notifications.shoutrrr` | `[]` | List of [Shoutrrr URLs](https://shoutrrr.nickfedor.com/latest/services/overview/), for example Gotify, ntfy, Pushover, or Telegram. |
-| `notifications.notificationLevel` | `["MATCH", "ERROR"]` | Which events to send. The level applies to all destinations. |
+| `notifications.notificationLevel` | `["MATCH", "ERROR"]` | Which events to send. The level applies to all destinations. Letter case does not matter. An unknown level stops the load. |
 
 - `MATCH`: an accepted season pack. The import sends one notification for each accepted pack. A successful match sends none.
 - `INFO`: a rejected season pack from a match or an import. The candidate check sends no notifications.
@@ -536,16 +573,17 @@ The `search` settings connect seasonpackarr to Prowlarr for RSS monitoring and s
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `logLevel` | `"DEBUG"` | `"ERROR"`, `"WARN"`, `"INFO"`, `"DEBUG"`, or `"TRACE"`. |
-| `logPath` | empty | Log file. When empty, seasonpackarr logs to stdout. Use forward slashes and include the file name, for example `logs/seasonpackarr.log`. |
+| `logLevel` | `"DEBUG"` | `"ERROR"`, `"WARN"`, `"INFO"`, `"DEBUG"`, or `"TRACE"`. Letter case does not matter. An empty value gives the default. Another value stops the load. |
+| `logPath` | empty | Log file. When empty, seasonpackarr logs to stdout. Use forward slashes and include the file name, for example `logs/seasonpackarr.log`. A relative path is relative to the directory of `config.yaml`. With `SEASONPACKARR__DISABLE_CONFIG_FILE=true`, it is relative to the `--config` directory, or to the working directory when there is no `--config`. |
 | `logMaxSize` | `50` | Maximum log file size in megabytes. At least `1`. |
 | `logMaxBackups` | `3` | Number of old log files to keep. At least `0`. `0` keeps all old log files. |
 
 ## Environment variables
 
 Each setting has an environment variable with the `SEASONPACKARR__` prefix. Environment variables override
-`config.yaml`. The repository's [`docker-compose.yml`](../docker-compose.yml) lists all of them. The variables that few
-setups need are commented-out lines.
+`config.yaml`, also when seasonpackarr reloads `config.yaml`. The repository's
+[`docker-compose.yml`](../docker-compose.yml) lists all of them. Each variable of a setting is a commented-out line, so
+the settings come from `config.yaml`. Uncomment a variable only when you want it to override `config.yaml`.
 
 Variable names follow the rule of the operating system. On Windows, names have no case, so `Seasonpackarr__Host` also
 sets `host`. On other systems, write the names in upper case, as this guide shows them.
@@ -560,8 +598,11 @@ sets `host`. On other systems, write the names in upper case, as this guide show
   comma-separated list, for example `MATCH,ERROR`, and `SEASONPACKARR__NOTIFICATIONS_SHOUTRRR` as a list separated by
   spaces, for example `"gotify://gotify.example.com/<token> ntfy://ntfy.sh/<topic>"`. Shoutrrr URLs use whitespace, not
   commas, because a URL can hold commas, for example Telegram `chats=a,b`.
-- Clients: `SEASONPACKARR__CLIENTS_<NAME>_<SETTING>`. `<NAME>` is the client name in upper case. The client name
-  becomes lower case. In these variables, a client name cannot contain an underscore.
+- Clients: `SEASONPACKARR__CLIENTS_<NAME>_<SETTING>`. `<NAME>` is the client name in upper case. The variable sets
+  the client of `config.yaml` whose name is the same without letter case, so `SEASONPACKARR__CLIENTS_QBIT_PASSWORD`
+  sets the password of a client named `Qbit`. When no client has the name, the variable adds a client with the name in
+  lower case. When two client names differ only in letter case, the variable stops the load. In these variables, a
+  client name cannot contain an underscore.
   - Connection: `SEASONPACKARR__CLIENTS_<NAME>_TYPE`, `SEASONPACKARR__CLIENTS_<NAME>_HOST`,
     `SEASONPACKARR__CLIENTS_<NAME>_PORT`, `SEASONPACKARR__CLIENTS_<NAME>_USERNAME`,
     `SEASONPACKARR__CLIENTS_<NAME>_PASSWORD`, `SEASONPACKARR__CLIENTS_<NAME>_APIKEY`.
@@ -605,6 +646,11 @@ The error names the setting or the variable. It does not show the value, because
   qBittorrent and Transmission, a `host` that does not parse as a URL, a URL with no host name such as
   `http://:8080`, or a port in `host` outside `1` to `65535` with no `port` setting stops the load. The error names
   the client, but it does not show the `host`, because a path or user info in it can be a secret.
+- `logLevel` must be `ERROR`, `WARN`, `INFO`, `DEBUG`, or `TRACE`, and each entry of `notifications.notificationLevel`
+  must be `MATCH`, `INFO`, or `ERROR`. Letter case does not matter, so `warn` is `WARN`. Another value, such as
+  `WARNING` or one text `"MATCH,ERROR"` in place of a list, stops the load.
+- When one of `search.prowlarrURL`, `search.apiKey`, and a positive `search.rssInterval` is set, `search.prowlarrURL`
+  and `search.apiKey` are both required. The error names the missing key.
 
 The commands that call the running service, such as `candidate` and `setup filter`, read only the host, the API token,
 and the client names. A bad server-only variable, for example `SEASONPACKARR__SMART_MODE=yes`, does not stop them.

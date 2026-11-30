@@ -11,11 +11,11 @@ One torrent that holds all episodes of one TV season.
 _Avoid_: Pack torrent, full season
 
 **Season**:
-One season of one show, as release names identify it: the show title, the season number, and the year. A name with no year and a name with a year are different seasons. With `fuzzyMatching.skipYearCompare`, the year is not part of the season.
+One season of one show, as release names identify it: the show title, the season number, and the year. A name with no year and a name with a year are different seasons. Two different country tags (`US`, `UK`) are two shows, and a name with no country tag joins a name with one. A standalone `&` in the show title reads as `and`. With `fuzzyMatching.skipYearCompare`, the year is not part of the season.
 _Avoid_: Comparable title, title (for this meaning)
 
 **Release variant**:
-The properties of a release that must be equal before a season pack can reuse an episode: resolution, source, release group, cut, edition, repack status, HDR, and streaming service. The fuzzy matching settings relax some of them. An episode is compatible with a season pack when both have the same season and the same release variant.
+The properties of a release that must be equal before a season pack can reuse an episode: resolution, source, release group, cut, edition, repack status, HDR, and streaming service. Between two season packs, the subtitle (`Part 1`, `Vol 1`) is also part of it. The fuzzy matching settings relax some of them. An episode is compatible with a season pack when both have the same season and the same release variant.
 _Avoid_: Flavor, version
 
 **Candidate check**:
@@ -98,7 +98,7 @@ A targeted Prowlarr search for season packs, started on demand or by an external
 _Avoid_: Backfill, manual backfill
 
 **Search group**:
-The episodes of one show title and one season number in the inventories of a search, of each year and each client. A search sends one query for it to each indexer.
+The episodes of one show title and one season number in the inventories of a search, of each year, each country tag, and each client. The show title follows the title rule of the season (`&` reads as `and`). A search sends one query for it to each indexer.
 _Avoid_: Season group, title group
 
 **Query gap**:

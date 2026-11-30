@@ -233,7 +233,7 @@ func (r *searchRunner) discover(ctx context.Context, req SearchRequest, rss bool
 					continue
 				}
 				// Years affect compatibility, but never the outgoing query identity.
-				key := seasonSearchKey{Title: rls.MustNormalize(parsed.Title), Season: parsed.Series}
+				key := seasonSearchKeyOf(parsed)
 				group := groups[key]
 				query := discovery.Query{Title: parsed.Title, Season: key.Season}
 				if group == nil {
@@ -291,6 +291,12 @@ func (r *searchRunner) discover(ctx context.Context, req SearchRequest, rss bool
 		report.Failures = append(report.Failures, searchFailure{Reason: ctx.Err().Error()})
 	}
 	return report, nil
+}
+
+// seasonSearchKeyOf gives the search group key of r: its show title with the title rule of the season, and its season
+// number. The key has no year and no country tag, like the query, so the candidate check of each listing applies them.
+func seasonSearchKeyOf(r *rls.Release) seasonSearchKey {
+	return seasonSearchKey{Title: release.NormalizeTitle(r.Title), Season: r.Series}
 }
 
 type (

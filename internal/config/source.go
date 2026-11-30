@@ -10,6 +10,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/nuxencs/seasonpackarr/internal/envname"
@@ -90,7 +91,11 @@ func newSource(in Input) (source, error) {
 	switch {
 	case src.disabled:
 	case in.ConfigDir != "":
-		src.configFile = filepath.Join(filepath.Clean(in.ConfigDir), "config.yaml")
+		dir := filepath.Clean(in.ConfigDir)
+		if err := checkConfigDir(dir); err != nil {
+			return src, err
+		}
+		src.configFile = filepath.Join(dir, "config.yaml")
 	default:
 		configFile, err := findConfigFile(env)
 		if err != nil {
@@ -99,6 +104,19 @@ func newSource(in Input) (source, error) {
 		src.configFile = configFile
 	}
 	return src, nil
+}
+
+// checkConfigDir rejects the path of a file as the config directory. Many services take the file in --config, and the
+// path of config.yaml would fail with a mkdir error, or make start create a directory with the name config.yaml.
+func checkConfigDir(dir string) error {
+	info, err := os.Stat(dir)
+	isFile := err == nil && !info.IsDir()
+	looksLikeFile := errors.Is(err, fs.ErrNotExist) && slices.Contains([]string{".yaml", ".yml"}, strings.ToLower(filepath.Ext(dir)))
+	if !isFile && !looksLikeFile {
+		return nil
+	}
+	return fmt.Errorf("config directory %s names a file; --config takes the directory of config.yaml, for example --config %s",
+		dir, filepath.Dir(dir))
 }
 
 // configFileDisabled is the one read of DISABLE_CONFIG_FILE. An empty value is unset, as for each other variable.
@@ -120,9 +138,11 @@ func findConfigFile(env environment) (string, error) {
 		"$HOME/.config/seasonpackarr/config.yaml",
 		"$HOME/.seasonpackarr/config.yaml",
 	}
+	searched := make([]string, 0, len(locations))
 	for _, location := range locations {
 		// os.Expand with the passed environment does what os.ExpandEnv does with the process environment.
 		configFile := os.Expand(location, env.get)
+		searched = append(searched, configFile)
 		info, err := os.Stat(configFile)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", err
@@ -132,5 +152,6 @@ func findConfigFile(env environment) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("could not find config file: %w", fs.ErrNotExist)
+	return "", fmt.Errorf("could not find config file: %w; searched %s; run %q to create config.yaml in that directory",
+		fs.ErrNotExist, strings.Join(searched, ", "), "seasonpackarr start --config <directory>")
 }

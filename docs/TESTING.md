@@ -129,7 +129,7 @@ code of the real binary.
   port: it listens on port 0, reads the port, closes the listener, and writes
   that port into its config. Another process can take the port before `start`
   listens. The tests accept this short window, so the server gets no listener
-  input for tests. The tests cover six cases:
+  input for tests. The tests cover these cases:
   - An invalid config returns an error, and the port stays closed until
     `start` returns.
   - A valid config serves an authenticated endpoint.
@@ -140,6 +140,10 @@ code of the real binary.
   - The startup read scans the source folders of the config and logs the
     file count of each folder and each client. A reload with a new folder
     starts a scan of it.
+  - A relative `logPath` resolves beside `config.yaml`, not in the working
+    directory.
+  - A `--config` path that names a file, and a start without a config file,
+    return an error that says how to use `--config`.
 
   The reload case also requires that the reload drops the client connection
   of the startup inventory read. Thus it fails when `start` does not watch the

@@ -139,19 +139,27 @@ func TestLoad_ReadsKeyCaseVariants(t *testing.T) {
 	}
 }
 
-func TestLoad_KeepsMigrationErrorsForRemovedKeys(t *testing.T) {
+// Each v0.16.0 config.yaml has a metadata block, so each upgrade gets one of these errors first. The README has no
+// migration steps, so the error names the upgrade guide.
+func TestLoad_KeepsMigrationErrorsForRemovedSettings(t *testing.T) {
 	tests := []struct {
 		name, content, want string
+		env                 []string
 	}{
 		{name: "parseTorrentFile", content: "clients: {}\nparseTorrentFile: false\n", want: "parseTorrentFile was removed"},
 		{name: "metadata", content: "clients: {}\nmetadata:\n  tvdbAPIKey: key\n", want: "metadata was removed"},
 		{name: "preImportPath", content: "clients:\n  default:\n    preImportPath: /data\n", want: "clients.default.preImportPath was removed"},
+		{name: "parseTorrentFile variable", content: "clients: {}\n", env: []string{deprecatedParseTorrentFileEnv + "=false"}, want: deprecatedParseTorrentFileEnv + " was removed"},
+		{name: "metadata variable", content: "clients: {}\n", env: []string{deprecatedMetadataTVDBAPIKeyEnv + "=key"}, want: deprecatedMetadataTVDBAPIKeyEnv + " was removed"},
+		{name: "preImportPath variable", content: "clients: {}\n", env: []string{"SEASONPACKARR__CLIENTS_DEFAULT_PREIMPORTPATH=/data"}, want: "SEASONPACKARR__CLIENTS_DEFAULT_PREIMPORTPATH was removed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := loadWithFile(t, tt.content)
+			_, err := loadWithFile(t, tt.content, tt.env...)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)
+			assert.Contains(t, err.Error(), "docs/UPGRADE-v1.md")
+			assert.NotContains(t, err.Error(), "README")
 			assert.NotContains(t, err.Error(), "unknown config keys")
 		})
 	}
@@ -827,12 +835,20 @@ func TestConfigSchema_AcceptsWhatTheLoadAccepts(t *testing.T) {
 		{"clients.*.port", "0", float64(0)},
 		{"clients.*.port", "65535", float64(65535)},
 		{"clients.*.port", "65536", float64(65536)},
+		{"logLevel", `""`, ""},
+		{"logLevel", "WARN", "WARN"},
+		{"logLevel", "warn", "warn"},
+		{"logLevel", "Trace", "Trace"},
+		{"logLevel", "WARNING", "WARNING"},
+		{"logLevel", "disabled", "disabled"},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("%s=%s", tt.key, tt.yaml), func(t *testing.T) {
 			contents := "clients:\n  default:\n    host: localhost\n    import:\n      category: tv\n"
 			if field, ok := strings.CutPrefix(tt.key, "clients.*.import."); ok {
 				contents += fmt.Sprintf("      %s: %s\n", field, tt.yaml)
+			} else if !strings.HasPrefix(tt.key, "clients.") {
+				contents += fmt.Sprintf("%s: %s\n", tt.key, tt.yaml)
 			} else {
 				contents += fmt.Sprintf("    %s: %s\n", strings.TrimPrefix(tt.key, "clients.*."), tt.yaml)
 			}

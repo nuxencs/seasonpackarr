@@ -37,7 +37,9 @@ search:
 
 `prowlarrURL` is the base URL, including the URL base when used. Do not append
 `/api/v1`. `apiKey` is Prowlarr's API key. The service does not need a download
-client configured in Prowlarr.
+client configured in Prowlarr. When one of `prowlarrURL`, `apiKey`, and a
+positive `rssInterval` is set, `prowlarrURL` and `apiKey` are both required. The
+load error names the missing key.
 
 Each run first reads the indexer list. When that read fails because of a setup
 mistake, the failure text names the setting to check:
@@ -312,8 +314,12 @@ added a stopped torrent; inspect the client before retrying.
    Apply the existing release and fuzzy-matching rules, including year
    comparison. A pack for one variant does not suppress another variant. This
    check uses torrent summaries and the last scan of the source folders only.
-   Group the remaining episodes by normalized series title and season. Different
-   or missing years share one query. Keep parsed years in the local release
+   Group the remaining episodes by normalized series title and season, with the
+   title rule of the season (`&` reads as `and`). Different or missing years
+   share one query, and so do different or missing country tags (`US`, `UK`).
+   The local release checks keep two different country tags apart. RSS
+   monitoring finds the group of a feed listing with the same key, so a
+   `Will.and.Grace` listing reaches a `Will & Grace` group. Keep parsed years in the local release
    checks, subject to `skipYearCompare`. Reuse a query across clients while
    keeping their source files and import policies separate. A
    covered client does not suppress a search needed by an independent client.

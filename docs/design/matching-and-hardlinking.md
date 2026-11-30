@@ -4,6 +4,30 @@
 
 Current comparison logic checks:
 
+- the season: the show title, the season number, and the year unless
+  `skipYearCompare` is enabled. A standalone `&` in the title reads as `and`
+  (Sonarr writes `Will & Grace`, scene names `Will.and.Grace`). An `&` inside
+  a word stays as it is
+- the country tag: `rls` takes a tag (`US`, `USA`, `UK`, also `AUS`, `CAN`,
+  `GER`, `JPN`, and others) out of the title into the region. Two different
+  regions are two shows (`OtherSeason`), so The.Office.US and The.Office.UK
+  stay apart. A name with no region can be either show, so it joins a name
+  with a region (`Ghosts.S04E01` and `Ghosts.US.S04`, `House of Cards (US)
+  (2013)` and `House.of.Cards.2013`). This cannot be an equality key, so the
+  season key has no region, the inventory lookup returns each region, and
+  `SeasonPack.Compare` applies the rule. A name with no region joins both
+  shows, as before regions were compared. The match then links such a file
+  only when its release group, resolution, container, and size equal those of
+  the file in the torrent. The match does not read file contents, so a file
+  of the other show that passes these checks is linked, and the data check of
+  the client writes the correct pieces through the hardlink into the source
+  file (see the risk "A failed data check writes into the source file" in
+  `docs/CONFIGURATION.md`)
+- the search group key (`seasonSearchKeyOf` in `internal/http/search.go`) uses
+  the title rule of the season through `release.NormalizeTitle`, and the season
+  number. It has no year and no region, like the query, so the episodes of
+  each region share one query and the candidate check of each listing keeps
+  two regions apart
 - resolution
 - source
 - release group
@@ -17,6 +41,12 @@ Current comparison logic checks:
   the series type and the episode number of the pack. An `S01E00` episode has
   the episode number 0 of a season pack, so the type tells the two apart, and
   the episode is compatible
+- a season pack with another subtitle (`Part 1`, `Vol 1`) is another release
+  variant (log field `subtitle`), so a part in the client gives no `210` for
+  the full season or another part, and it is no candidate. The compare ignores
+  case and spaces, so `Part.1` and `PART1` are one part. The files of a part
+  are not reused. Only packs compare the subtitle, because `rls` reads the
+  episode title of an episode as its subtitle
 
 ## Hardlinking Rules That Matter
 

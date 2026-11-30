@@ -190,6 +190,9 @@ Before you start v1.0.0, make sure that:
 - The existing episode files and the target folder are on the same filesystem.
   Hardlinks do not work across filesystems.
 - The torrent-client account can add, check, and start torrents.
+- A relative `logPath` is relative to the directory of `config.yaml`, not to the
+  working directory. If you start seasonpackarr by hand from another directory,
+  the log file moves beside `config.yaml`.
 - The config directory is writable and on local storage, because v1.0.0 creates
   its database there. A read-only `/config` mount stops startup. See
   [application data](INSTALL.md#application-data).
@@ -210,6 +213,13 @@ SEASONPACKARR__CLIENTS_<NAME>_PREIMPORTPATH
 
 The v0.16.0 example Compose file sets `SEASONPACKARR__PARSE_TORRENT_FILE: false`
 and an empty `SEASONPACKARR__CLIENTS_DEFAULT_PREIMPORTPATH`. Delete both lines.
+
+The v0.16.0 example Compose file also sets values for settings of `config.yaml`,
+for example `SEASONPACKARR__CLIENTS_DEFAULT_HOST: 127.0.0.1` and
+`SEASONPACKARR__LOG_LEVEL: DEBUG`. A variable overrides the same setting in
+`config.yaml`, so an edit of that setting in `config.yaml` has no effect. Delete
+or comment out each variable for a setting that you set in `config.yaml`. In the
+current example file, each variable of a setting is a commented-out line.
 
 To set the import section with environment variables, use these new variables:
 
@@ -521,6 +531,11 @@ Read the first error in the log:
 - **`deprecated environment variable detected`**: remove the named variable from
   your Compose file or environment, also when its value is empty or `false`. See
   [Docker Compose and environment variables](#docker-compose-and-environment-variables).
+- **`logLevel (SEASONPACKARR__LOG_LEVEL) must be`** or
+  **`notifications.notificationLevel ... has an unknown level`**: v0.16.0
+  accepted any text and then logged at `DEBUG` or sent no notification. Use one
+  of the values that the error names. See
+  [bad values](CONFIGURATION.md#bad-values).
 - **`import.savePath ... doesn't exist`** or
   **`import.downloadPath ... doesn't exist`**: create the folder, or correct the
   path so that seasonpackarr can see it.
