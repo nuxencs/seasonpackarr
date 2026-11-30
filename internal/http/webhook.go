@@ -4,12 +4,10 @@
 package http
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,13 +157,15 @@ var webhookKeys = []string{"name", "torrent", "clientname"}
 func (h *webhookHandler) decodeRequest(c *gin.Context) (webhookRequest, zerolog.Logger, seasonpack.Outcome) {
 	var req webhookRequest
 	var keys map[string]json.RawMessage
-	body, err := io.ReadAll(c.Request.Body)
+	// The decoder reads only the first JSON value, so a long tail after it is never buffered.
+	var value json.RawMessage
+	err := json.NewDecoder(c.Request.Body).Decode(&value)
 	if err == nil {
-		err = json.NewDecoder(bytes.NewReader(body)).Decode(&req)
+		err = json.Unmarshal(value, &req)
 	}
 	if err == nil {
-		// The decode of req succeeded, so the body starts with an object or null.
-		err = json.NewDecoder(bytes.NewReader(body)).Decode(&keys)
+		// The decode of req succeeded, so the value is an object or null.
+		err = json.Unmarshal(value, &keys)
 	}
 	if err != nil {
 		h.log.Error().Err(err).Msgf("%s", domain.StatusDecodingError)

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	stdhttp "net/http"
 	"net/http/httptest"
@@ -617,6 +618,31 @@ func TestEndpoints_RejectUnknownKey(t *testing.T) {
 		assert.ErrorContains(t, sent.payload.Error, `"client_name"`)
 	}
 	assert.ElementsMatch(t, []string{"Match", "Import"}, actions)
+}
+
+// endlessReader is a body tail that never ends.
+type endlessReader struct{}
+
+func (endlessReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = ' '
+	}
+	return len(p), nil
+}
+
+// TestEndpoints_ReadOnlyFirstJSONValue: the unknown key check must not buffer
+// the whole body. A body with an endless tail after the object still gets its
+// answer, so a caller cannot make the service grow its memory without a limit.
+func TestEndpoints_ReadOnlyFirstJSONValue(t *testing.T) {
+	f := newProcessorHTTPFixture(t, fixtureOptions{packEpisodes: 2, clientEpisodes: 2})
+	payload := encodeJSON(t, map[string]any{"name": f.releaseName, "clientname": "default"})
+	req := httptest.NewRequestWithContext(t.Context(), stdhttp.MethodPost, "/api/candidate", io.MultiReader(bytes.NewReader(payload), endlessReader{}))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-API-Token", processorTestToken)
+	res := httptest.NewRecorder()
+
+	f.handler.ServeHTTP(res, req)
+	assert.Equal(t, domain.StatusSuccessfulMatch.Code(), res.Code, res.Body.String())
 }
 
 // TestEndpoints_AcceptKeysInAnyLetterCase: Go matches the keys without regard
