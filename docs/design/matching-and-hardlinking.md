@@ -16,9 +16,13 @@ Current comparison logic checks:
   (2013)` and `House.of.Cards.2013`). This cannot be an equality key, so the
   season key has no region, the inventory lookup returns each region, and
   `SeasonPack.Compare` applies the rule. A name with no region joins both
-  shows, as before regions were compared. It cannot give a wrong hardlink,
-  because the match links a file only when its size equals the size of the
-  file in the torrent
+  shows, as before regions were compared. The match then links such a file
+  only when its release group, resolution, container, and size equal those of
+  the file in the torrent. The match does not read file contents, so a file
+  of the other show that passes these checks is linked, and the data check of
+  the client writes the correct pieces through the hardlink into the source
+  file (see the risk "A failed data check writes into the source file" in
+  `docs/CONFIGURATION.md`)
 - the search group key (`seasonSearchKeyOf` in `internal/http/search.go`) uses
   the title rule of the season through `release.NormalizeTitle`, and the season
   number. It has no year and no region, like the query, so the episodes of
