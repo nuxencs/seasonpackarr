@@ -5,6 +5,5 @@ package http
 
 import "syscall"
 
-// errAddrInUse is WSAEADDRINUSE. The syscall package has no name for it, and its EADDRINUSE is a Go-only value that
-// bind never returns on Windows.
+// errAddrInUse is WSAEADDRINUSE. Only golang.org/x/sys names it, and syscall.EADDRINUSE is a Go-only value on Windows.
 const errAddrInUse syscall.Errno = 10048

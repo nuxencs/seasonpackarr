@@ -130,7 +130,7 @@ func listen(ctx context.Context, log logger.Logger, listenFn listenFunc, host st
 	return nil, err
 }
 
-// addrInUse reports whether err is a listen on a port in use. The error differs on Windows, see errAddrInUse.
+// addrInUse reports whether err comes from a listen on a port in use. The error differs on Windows, see errAddrInUse.
 func addrInUse(err error) bool {
 	return errors.Is(err, errAddrInUse)
 }

@@ -145,8 +145,9 @@ code of the real binary.
     IPv6 port.
   - A port that another listener holds returns one error with the address
     (in brackets for an IPv6 host), the cause, and the fix, and start logs no
-    listen failure. The OS words the cause (Windows localizes it), so the test
-    reads it from a second listen on the held port.
+    listen failure. The OS writes the cause, and Windows can write it in
+    another language, so the test gets it from a second listen on the held
+    port.
   - A changed `apiToken` in the file is accepted after the reload.
   - A canceled context shuts down the service.
   - Without a config file and a config directory, the database goes below the

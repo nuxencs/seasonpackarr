@@ -504,13 +504,14 @@ func TestStartCommand_NamesPortInUseAndTheFix(t *testing.T) {
 			logPath := filepath.Join(dir, "seasonpackarr.log")
 			writeConfig(t, dir, withHost(t, newStartConfig(port, startTestToken, logPath, "  {}\n"), tt.host))
 
-			// The OS words the cause, and Windows words and localizes it differently, so the test asks the OS for it.
+			// The OS writes the cause, and Windows can write it in another language, so a second listen gives the text.
 			_, cause := new(net.ListenConfig).Listen(t.Context(), "tcp", held.Addr().String())
 			require.Error(t, cause)
 
 			run := launchStart(t, dir, port, nil)
 
 			require.Equal(t, 1, run.wait(t), run.stderr)
+			// The cause names the address of the test listen, so this checks the address of start.
 			assert.Contains(t, run.stderr, "listen tcp "+fmt.Sprintf(tt.wantAddress, port)+": ")
 			assert.Equal(t, "Error: "+cause.Error()+
 				"; stop the other program on this port, or set port (SEASONPACKARR__PORT) to a free port\n",
