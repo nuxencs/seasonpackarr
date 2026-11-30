@@ -43,7 +43,7 @@ func listenError(network string, err error) error {
 // tcp4 can still listen, so only a wildcard host retries.
 func TestListen_RetriesWithTCP4OnlyForWildcardHost(t *testing.T) {
 	noIPv6 := listenError("tcp", syscall.EAFNOSUPPORT)
-	inUse := listenError("tcp", syscall.EADDRINUSE)
+	inUse := listenError("tcp", errAddrInUse)
 	const portHint = "stop the other program on this port, or set port (SEASONPACKARR__PORT) to a free port"
 	tests := []struct {
 		name         string
@@ -61,9 +61,9 @@ func TestListen_RetriesWithTCP4OnlyForWildcardHost(t *testing.T) {
 		{name: "fixed host does not retry", host: "127.0.0.1", wantAddress: "127.0.0.1:42069", errs: []error{noIPv6}, wantNetworks: []string{"tcp"}, wantErr: noIPv6},
 		{name: "port in use on fixed host does not retry", host: "127.0.0.1", wantAddress: "127.0.0.1:42069", errs: []error{inUse}, wantNetworks: []string{"tcp"}, wantErr: inUse, wantText: portHint},
 		{name: "IPv6 port in use listens with tcp4", host: "0.0.0.0", wantAddress: "0.0.0.0:42069", errs: []error{inUse}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
-		{name: "port in use on both networks logs nothing", host: "0.0.0.0", wantAddress: "0.0.0.0:42069", errs: []error{inUse, listenError("tcp4", syscall.EADDRINUSE)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: inUse, wantText: portHint},
+		{name: "port in use on both networks logs nothing", host: "0.0.0.0", wantAddress: "0.0.0.0:42069", errs: []error{inUse, listenError("tcp4", errAddrInUse)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: inUse, wantText: portHint},
 		{name: "[::] retries", host: "[::]", wantAddress: "[::]:42069", errs: []error{noIPv6}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
-		{name: ":: port in use on both networks logs nothing", host: "::", wantAddress: "[::]:42069", errs: []error{inUse, listenError("tcp4", syscall.EADDRINUSE)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: inUse, wantText: portHint},
+		{name: ":: port in use on both networks logs nothing", host: "::", wantAddress: "[::]:42069", errs: []error{inUse, listenError("tcp4", errAddrInUse)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: inUse, wantText: portHint},
 		{name: "failed retry returns the first cause", host: "0.0.0.0", wantAddress: "0.0.0.0:42069", errs: []error{noIPv6, listenError("tcp4", syscall.EACCES)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: noIPv6, wantWarnings: 2},
 	}
 	for _, tt := range tests {
@@ -86,6 +86,30 @@ func TestListen_RetriesWithTCP4OnlyForWildcardHost(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Same(t, fake.listener, listener)
+		})
+	}
+}
+
+// A second listen on a held port gives the error of the platform, so this test checks the helper on each OS it runs on.
+func TestAddrInUse_MatchesPortInUseOfThePlatform(t *testing.T) {
+	held, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = held.Close() })
+	_, heldPortErr := new(net.ListenConfig).Listen(t.Context(), "tcp", held.Addr().String())
+	require.Error(t, heldPortErr)
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "listen on a held port", err: heldPortErr, want: true},
+		{name: "permission denied", err: listenError("tcp", syscall.EACCES), want: false},
+		{name: "no IPv6", err: listenError("tcp", syscall.EAFNOSUPPORT), want: false},
+		{name: "no error", err: nil, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, addrInUse(tt.err), "%v", tt.err)
 		})
 	}
 }

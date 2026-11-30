@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/nuxencs/seasonpackarr/internal/config"
@@ -111,7 +110,7 @@ func listen(ctx context.Context, log logger.Logger, listenFn listenFunc, host st
 	if err == nil {
 		return listener, nil
 	}
-	inUse := errors.Is(err, syscall.EADDRINUSE)
+	inUse := addrInUse(err)
 	if inUse {
 		err = fmt.Errorf("%w; stop the other program on this port, or set port (SEASONPACKARR__PORT) to a free port", err)
 	}
@@ -124,11 +123,16 @@ func listen(ctx context.Context, log logger.Logger, listenFn listenFunc, host st
 		return listener, nil
 	}
 	// A port in use on both networks is one fact, and the returned error already names it.
-	if !inUse || !errors.Is(retryErr, syscall.EADDRINUSE) {
+	if !inUse || !addrInUse(retryErr) {
 		log.Warn().Err(err).Msgf("could not listen on %s with tcp", addr)
 		log.Warn().Err(retryErr).Msgf("could not listen on %s with tcp4", addr)
 	}
 	return nil, err
+}
+
+// addrInUse reports whether err comes from a listen on a port in use. The error differs on Windows, see errAddrInUse.
+func addrInUse(err error) bool {
+	return errors.Is(err, errAddrInUse)
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
