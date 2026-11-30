@@ -94,14 +94,24 @@ func New(info torrents.Info, destination Destination) Placement {
 	return Placement{info: info, destination: destination}
 }
 
-// linkMu serializes the link stages. Two clients can share an import root, and
-// the cleanup of one stage must not remove a folder that another stage made
-// or found and is about to link into.
-var linkMu sync.Mutex
+// importRootLocks holds one *sync.Mutex for each import root. Two clients can
+// share an import root, and the cleanup of one link stage must not remove a
+// folder that another stage made or found and is about to link into. A lock for
+// each root keeps a stalled filesystem from blocking the stages of other roots.
+// The config gives few import roots, so the map does not grow without bound.
+var importRootLocks sync.Map
+
+// lockImportRoot locks the import root and returns the unlock function.
+func lockImportRoot(root string) func() {
+	lock, _ := importRootLocks.LoadOrStore(filepath.Clean(root), new(sync.Mutex))
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
 
 // Link makes the planned hardlinks and returns one outcome for each link in
 // input order. A failure of the import root gives each link the same error.
-// Link calls run one at a time.
+// Link calls for one import root run one at a time.
 func (p Placement) Link(links []PlannedLink) []Outcome {
 	outcomes := make([]Outcome, len(links))
 	failAll := func(err error) []Outcome {
@@ -119,8 +129,7 @@ func (p Placement) Link(links []PlannedLink) []Outcome {
 	if !p.info.IsDir() {
 		return failAll(errtrace.WithStack(fmt.Errorf("torrent %q is not a directory torrent", p.info.Name())))
 	}
-	linkMu.Lock()
-	defer linkMu.Unlock()
+	defer lockImportRoot(p.destination.root)()
 	rootDir, err := p.openRoot(true)
 	if err != nil {
 		return failAll(err)

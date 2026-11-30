@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nuxencs/seasonpackarr/internal/torrents"
 
@@ -655,5 +656,26 @@ func TestLink_CleanupKeepsFolderOfConcurrentLink(t *testing.T) {
 		wg.Wait()
 
 		require.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
+	}
+}
+
+// TestLink_OtherImportRootDoesNotWait: a stalled filesystem must not block imports to an unrelated import root. The
+// test holds the lock of one root, as a stalled link stage does.
+func TestLink_OtherImportRootDoesNotWait(t *testing.T) {
+	dir := t.TempDir()
+	unlock := lockImportRoot(filepath.Join(dir, "stalled"))
+	defer unlock()
+	source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+
+	done := make(chan []Outcome)
+	go func() {
+		done <- New(newPackInfo(t), PackFolderDestination(filepath.Join(dir, "import"))).Link([]PlannedLink{{Source: source, TorrentPath: episode1}})
+	}()
+
+	select {
+	case outcomes := <-done:
+		assert.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the link stage waits for the lock of another import root")
 	}
 }
