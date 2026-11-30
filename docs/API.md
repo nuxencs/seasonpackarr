@@ -147,8 +147,10 @@ successful match sends no notification. See
 
 The `error` text of `440` names the cause of the first failed link, for
 example `permission denied`, or that the hardlink source and the import root
-are on different filesystems. Each failed link has its own
-`error creating hardlink` log line at `ERROR`. When no link works, the import
+are on different filesystems. Each failed link has its own log line:
+`hardlink source is missing` at `WARN` for a source that is no longer on disk,
+and `error creating hardlink` at `ERROR` for each other cause. A missing source
+makes the import refresh its plan once. When no link works, the import
 removes each empty folder below the import root that it made, so no empty pack
 folder stays in the download folder of the client.
 

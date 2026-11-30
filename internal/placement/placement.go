@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nuxencs/seasonpackarr/internal/errtrace"
 	"github.com/nuxencs/seasonpackarr/internal/torrents"
@@ -93,8 +94,14 @@ func New(info torrents.Info, destination Destination) Placement {
 	return Placement{info: info, destination: destination}
 }
 
+// linkMu serializes the link stages. Two clients can share an import root, and
+// the cleanup of one stage must not remove a folder that another stage made
+// or found and is about to link into.
+var linkMu sync.Mutex
+
 // Link makes the planned hardlinks and returns one outcome for each link in
 // input order. A failure of the import root gives each link the same error.
+// Link calls run one at a time.
 func (p Placement) Link(links []PlannedLink) []Outcome {
 	outcomes := make([]Outcome, len(links))
 	failAll := func(err error) []Outcome {
@@ -112,6 +119,8 @@ func (p Placement) Link(links []PlannedLink) []Outcome {
 	if !p.info.IsDir() {
 		return failAll(errtrace.WithStack(fmt.Errorf("torrent %q is not a directory torrent", p.info.Name())))
 	}
+	linkMu.Lock()
+	defer linkMu.Unlock()
 	rootDir, err := p.openRoot(true)
 	if err != nil {
 		return failAll(err)

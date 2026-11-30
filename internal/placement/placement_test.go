@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/nuxencs/seasonpackarr/internal/torrents"
@@ -633,4 +634,26 @@ func TestLink_FailsBetweenTwoFilesystems(t *testing.T) {
 	require.ErrorIs(t, outcomes[0].Err, ErrDifferentFilesystems)
 	require.NoFileExists(t, filepath.Join(root, packName, episode1))
 	require.NoDirExists(t, filepath.Join(root, packName), "a failed link must not leave an empty pack folder")
+}
+
+// TestLink_CleanupKeepsFolderOfConcurrentLink: two clients can share an import root, and their imports to the same pack
+// can run at the same time. The cleanup of a call with no link must not remove the folder that the other call links
+// into.
+func TestLink_CleanupKeepsFolderOfConcurrentLink(t *testing.T) {
+	info := newPackInfo(t)
+	for range 300 {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "import")
+		source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+		missing := []PlannedLink{{Source: filepath.Join(dir, "library", "gone.mkv"), TorrentPath: episode1}}
+		present := []PlannedLink{{Source: source, TorrentPath: episode2}}
+
+		var wg sync.WaitGroup
+		var outcomes []Outcome
+		wg.Go(func() { New(info, PackFolderDestination(root)).Link(missing) })
+		wg.Go(func() { outcomes = New(info, PackFolderDestination(root)).Link(present) })
+		wg.Wait()
+
+		require.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
+	}
 }

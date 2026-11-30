@@ -61,7 +61,9 @@ Current comparison logic checks:
   import root. After a call with a link, each folder stays, because the client
   download uses it. `os.Root.MkdirAll` still runs after the `Mkdir` calls,
   because `Mkdir` gives "exists" for a symlink and does not check where it
-  points
+  points. `Link` calls run one at a time: two clients can share an import root,
+  so the cleanup of one call must not remove a folder that another call is
+  about to link into (`TestLink_CleanupKeepsFolderOfConcurrentLink`)
 - the on-disk rule is size-only. A file that the client preallocated to its
   full size passes, and the data check of the client during the import finds
   the missing pieces
