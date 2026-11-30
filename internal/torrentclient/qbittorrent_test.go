@@ -650,6 +650,8 @@ func TestQbitImportDestination_RefusesUnsafeCategoryName(t *testing.T) {
 		{name: "dot dot below a name", category: "x/../..", apiVersion: qbit439, wantErr: "leaves /downloads"},
 		{name: "dot dot that stays below the default save path", category: "x/..", apiVersion: qbit439, want: "/downloads"},
 		{name: "dot dot below a parent with a path", category: "tv/..", apiVersion: qbit524, wantErr: "leaves /data/television"},
+		// Before the qBittorrent category rules, this was /data, the folder above the parent path.
+		{name: "dot dot below a parent with a path before 5.0", category: "tv/..", apiVersion: qbit439, want: "/downloads"},
 		{name: "dot dot below an implicit subcategory", category: "x/y/..", apiVersion: qbit524, want: "/downloads/x"},
 	}
 	for _, tt := range tests {
