@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -592,7 +593,7 @@ func TestQbitImportDestination_ImplicitCategoryPathMatchesQbit(t *testing.T) {
 
 			destination, err := q.ImportDestination(t.Context())
 			require.NoError(t, err)
-			assert.Equal(t, placement.PackFolderDestination(tt.want), destination)
+			assert.Equal(t, placement.PackFolderDestination(filepath.Clean(filepath.FromSlash(tt.want))), destination)
 		})
 	}
 }
