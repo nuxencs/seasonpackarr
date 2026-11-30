@@ -24,6 +24,12 @@ services:
     # The same uid as the clients, so a client can write the missing episodes
     # into the pack folders that seasonpackarr creates.
     user: "1000:1000"
+    # Docker's embedded DNS listens on 127.0.0.11 at a random port of the
+    # ephemeral range in each container. The API port 42069 is in that range,
+    # so about one start in 14,000 failed with "address already in use". A
+    # reserved port is never a random port.
+    sysctls:
+      net.ipv4.ip_local_reserved_ports: "42069"
     depends_on:
       volume-init:
         condition: service_completed_successfully

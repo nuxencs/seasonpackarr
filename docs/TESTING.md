@@ -503,7 +503,14 @@ The no-argument run, `all`, and `list [all]` stay integration-only.
   them after the entry, also when it fails. Only the Go cache volume
   `seasonpackarr-harness-go-cache` stays.
 - A failed entry writes the daemon logs to `test/harness/artifacts/<entry>/`,
-  which git ignores.
+  which git ignores. For each container, it also writes the exit state
+  (`<service>.state.json`) and a status line in `containers.txt`. The runner
+  prints the status lines and the last 20 log lines of each container that
+  exited with an error, so the job log shows why a container stopped. The
+  integration workflow uploads the folder as `daemon-logs-<entry>`.
+- The seasonpackarr container reserves its API port 42069 with
+  `net.ipv4.ip_local_reserved_ports`. Docker's embedded DNS listens at a random
+  port of the ephemeral range in each container, and 42069 is in that range.
 - The compose project name comes from the checkout path, so two worktrees can
   run the harness at the same time.
 - `compose.yaml` holds the Go test service and the seeder. Each client adds a

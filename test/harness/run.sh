@@ -9,12 +9,13 @@
 #   run.sh list [all|e2e]    print the entries as a JSON array
 #
 # Each entry starts fresh daemons and a fresh /data volume, runs its tests in
-# strict mode, saves the daemon logs to artifacts/<entry> when it fails, and
-# removes its containers and volumes. An integration entry runs one client's
-# integration tests. An end-to-end entry e2e-<client> runs that client's
-# end-to-end tests with autobrr, the seasonpackarr image, and the newest
-# integration version of the client. The end-to-end entry e2e-search runs the
-# search tests with Prowlarr, the seasonpackarr image, and the newest qBittorrent.
+# strict mode, saves the daemon logs and the container exit states to
+# artifacts/<entry> when it fails, and removes its containers and volumes. An
+# integration entry runs one client's integration tests. An end-to-end entry
+# e2e-<client> runs that client's end-to-end tests with autobrr, the
+# seasonpackarr image, and the newest integration version of the client. The
+# end-to-end entry e2e-search runs the search tests with Prowlarr, the
+# seasonpackarr image, and the newest qBittorrent.
 set -euo pipefail
 
 # Oldest and newest supported version of each client. Bump the newest by hand.
@@ -181,12 +182,29 @@ teardown() {
 }
 
 save_logs() {
-	local dir="$artifacts_dir/$1" service log_file
+	local dir="$artifacts_dir/$1" service log_file id summary container_status code
 	mkdir -p "$dir"
 	for service in $(compose ps --all --services); do
 		[[ $service == test ]] && continue
 		compose logs --no-color --timestamps "$service" >"$dir/$service.log" 2>&1 || true
+		# The exit state shows a container that stopped early, for example with a failed start.
+		# Under set -e a failed read would end the runner, so it skips the container.
+		id=$(compose ps --all --quiet "$service" 2>/dev/null | head -n 1) || continue
+		[[ -n $id ]] || continue
+		docker inspect --format '{{json .State}}' "$id" >"$dir/$service.state.json" 2>/dev/null || true
+		summary=$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}} oom={{.State.OOMKilled}}{{with .State.Health}} health={{.Status}}{{end}}' "$id" 2>/dev/null) || continue
+		printf '%s: %s\n' "$service" "$summary" >>"$dir/containers.txt"
+		# The job log shows only the compose output, so the runner prints the last log lines of each failed container.
+		read -r container_status code _ <<<"$summary"
+		if [[ $container_status == exited && $code != 0 ]]; then
+			printf '%s exited with code %s, last log lines:\n' "$service" "$code" >&2
+			tail -n 20 "$dir/$service.log" >&2 || true
+		fi
 	done
+	[[ ! -f $dir/containers.txt ]] || {
+		printf 'container states:\n' >&2
+		cat "$dir/containers.txt" >&2
+	}
 	# The service prefix keeps the seeder and qbit logs apart.
 	for log_file in "${log_files[@]}"; do
 		compose cp "$log_file" "$dir/${log_file%%:*}-$(basename "$log_file")" >/dev/null 2>&1 || true
