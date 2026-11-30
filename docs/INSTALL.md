@@ -75,7 +75,10 @@ A systemd service restarts seasonpackarr after failures and starts it at boot.
 ## Docker
 
 The image is `ghcr.io/nuxencs/seasonpackarr`. The repository's [`docker-compose.yml`](../docker-compose.yml) is a
-complete example.
+complete example. It lists the environment variables as commented-out lines, so the settings come from
+`/config/config.yaml`. Only `SEASONPACKARR__DISABLE_CONFIG_FILE: false` is active, and it sets no setting. A variable
+overrides the same setting in `config.yaml`, also when seasonpackarr reloads `config.yaml`. Set a setting in
+`config.yaml` or as a variable, not in both.
 
 ```yaml
 services:
@@ -101,6 +104,8 @@ services:
 - Run the container as the user that owns the torrent data, with `user: ${PUID}:${PGID}`, so it can create hardlinks.
 - autobrr reaches seasonpackarr through the Docker network, for example `http://seasonpackarr:42069`, when both
   containers share a network.
+- In the container, `127.0.0.1` is the seasonpackarr container itself. Set the client `host` to the container name of
+  the client, for example `qbittorrent`, when both containers share a network, or to an address of the Docker host.
 
 Start the container once. It creates `/config/config.yaml` and stops, because the default client settings are not
 complete. Edit the file as described in [First configuration](#first-configuration), then start the container again.
