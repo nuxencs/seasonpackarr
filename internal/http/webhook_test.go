@@ -573,6 +573,20 @@ func TestMatchEndpoint_RejectsUndocumentedTorrentForm(t *testing.T) {
 	}
 }
 
+// TestMatchEndpoint_EmptyTorrentIsMissing: docs/API.md gives an empty string
+// and null the status of a missing torrent, not the decode status.
+func TestMatchEndpoint_EmptyTorrentIsMissing(t *testing.T) {
+	f := newProcessorHTTPFixture(t, fixtureOptions{packEpisodes: 2, clientEpisodes: 2})
+	for _, torrent := range []string{`""`, `null`} {
+		t.Run(torrent, func(t *testing.T) {
+			payload := f.packPayload()
+			payload["torrent"] = json.RawMessage(torrent)
+			res := f.postJSON(t, "/api/match", payload)
+			assert.Equal(t, domain.StatusTorrentBytesError.Code(), res.Code, res.Body.String())
+		})
+	}
+}
+
 func TestEndpoints_ImportReusesAcceptedPlan(t *testing.T) {
 	f := newProcessorHTTPFixture(t, fixtureOptions{packEpisodes: 2, clientEpisodes: 2, threshold: 0.75})
 

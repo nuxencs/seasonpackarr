@@ -44,9 +44,10 @@ The body is one JSON object:
 - `torrent`: the bytes of the `.torrent` file, as a base64 string or as the
   byte list that autobrr writes for `{{ .TorrentDataRawBytes | js }}`
   (`"[100 56 ...]"`). Both are JSON strings, so JSON escapes such as `\n` and
-  `\/` are allowed, and the base64 text can have line breaks. Any other value,
-  for example a JSON array of numbers, gets `466`. Match and import require it.
-  The candidate check ignores it.
+  `\/` are allowed, and the base64 text can have line breaks. An empty string
+  or `null` is a missing torrent (`467`). Any other value, for example a JSON
+  array of numbers, gets `466`. Match and import require it. The candidate
+  check ignores it.
 - `clientname`: the name of a client under `clients` in the config. When it is
   empty, seasonpackarr uses the client named `default`.
 
