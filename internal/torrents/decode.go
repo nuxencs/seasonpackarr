@@ -46,9 +46,7 @@ func decodeByteList(s string) ([]byte, error) {
 	}
 	b := make([]byte, 0, len(s)/3)
 	for field := range strings.FieldsSeq(s) {
-		if field[0] < '0' || field[0] > '9' {
-			return nil, errTorrentForm
-		}
+		// ParseUint rejects a sign, and base 10 rejects prefixes and underscores.
 		n, err := strconv.ParseUint(field, 10, 8)
 		if err != nil {
 			return nil, errTorrentForm
