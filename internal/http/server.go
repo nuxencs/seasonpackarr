@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -102,7 +103,7 @@ type listenFunc func(ctx context.Context, network, address string) (net.Listener
 // listen opens the API listener. For a wildcard host, tcp listens on IPv4 and IPv6. It fails where IPv6 is broken, or
 // where only the IPv6 port is in use, so a wildcard host retries with tcp4. A fixed host makes one try.
 func listen(ctx context.Context, log logger.Logger, listenFn listenFunc, host string, port int) (net.Listener, error) {
-	addr := fmt.Sprintf("%s:%d", host, port)
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	listener, err := listenFn(ctx, "tcp", addr)
 	if err == nil {
 		return listener, nil

@@ -17,13 +17,15 @@ import (
 // fakeListen returns the results of its errs in call order, and a listener after the last error. It records the network
 // of each call.
 type fakeListen struct {
-	errs     []error
-	networks []string
-	listener net.Listener
+	errs      []error
+	networks  []string
+	addresses []string
+	listener  net.Listener
 }
 
-func (f *fakeListen) listen(_ context.Context, network, _ string) (net.Listener, error) {
+func (f *fakeListen) listen(_ context.Context, network, address string) (net.Listener, error) {
 	f.networks = append(f.networks, network)
+	f.addresses = append(f.addresses, address)
 	if len(f.networks) <= len(f.errs) {
 		return nil, f.errs[len(f.networks)-1]
 	}
@@ -46,20 +48,22 @@ func TestListen_RetriesWithTCP4OnlyForWildcardHost(t *testing.T) {
 	tests := []struct {
 		name         string
 		host         string
+		wantAddress  string
 		errs         []error
 		wantNetworks []string
 		wantErr      error
 		wantText     string
 		wantWarnings int
 	}{
-		{name: "empty host retries", host: "", errs: []error{noIPv6}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
-		{name: "0.0.0.0 retries", host: "0.0.0.0", errs: []error{noIPv6}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
-		{name: ":: retries", host: "::", errs: []error{noIPv6}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
-		{name: "fixed host does not retry", host: "127.0.0.1", errs: []error{noIPv6}, wantNetworks: []string{"tcp"}, wantErr: noIPv6},
-		{name: "port in use on fixed host does not retry", host: "127.0.0.1", errs: []error{inUse}, wantNetworks: []string{"tcp"}, wantErr: inUse, wantText: portHint},
-		{name: "IPv6 port in use listens with tcp4", host: "0.0.0.0", errs: []error{inUse}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
-		{name: "port in use on both networks logs nothing", host: "0.0.0.0", errs: []error{inUse, listenError("tcp4", syscall.EADDRINUSE)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: inUse, wantText: portHint},
-		{name: "failed retry returns the first cause", host: "0.0.0.0", errs: []error{noIPv6, listenError("tcp4", syscall.EACCES)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: noIPv6, wantWarnings: 2},
+		{name: "empty host retries", host: "", wantAddress: ":42069", errs: []error{noIPv6}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
+		{name: "0.0.0.0 retries", host: "0.0.0.0", wantAddress: "0.0.0.0:42069", errs: []error{noIPv6}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
+		{name: ":: retries", host: "::", wantAddress: "[::]:42069", errs: []error{noIPv6}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
+		{name: "fixed host does not retry", host: "127.0.0.1", wantAddress: "127.0.0.1:42069", errs: []error{noIPv6}, wantNetworks: []string{"tcp"}, wantErr: noIPv6},
+		{name: "port in use on fixed host does not retry", host: "127.0.0.1", wantAddress: "127.0.0.1:42069", errs: []error{inUse}, wantNetworks: []string{"tcp"}, wantErr: inUse, wantText: portHint},
+		{name: "IPv6 port in use listens with tcp4", host: "0.0.0.0", wantAddress: "0.0.0.0:42069", errs: []error{inUse}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
+		{name: "port in use on both networks logs nothing", host: "0.0.0.0", wantAddress: "0.0.0.0:42069", errs: []error{inUse, listenError("tcp4", syscall.EADDRINUSE)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: inUse, wantText: portHint},
+		{name: ":: port in use on both networks logs nothing", host: "::", wantAddress: "[::]:42069", errs: []error{inUse, listenError("tcp4", syscall.EADDRINUSE)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: inUse, wantText: portHint},
+		{name: "failed retry returns the first cause", host: "0.0.0.0", wantAddress: "0.0.0.0:42069", errs: []error{noIPv6, listenError("tcp4", syscall.EACCES)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: noIPv6, wantWarnings: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,6 +73,9 @@ func TestListen_RetriesWithTCP4OnlyForWildcardHost(t *testing.T) {
 			listener, err := listen(t.Context(), log, fake.listen, tt.host, 42069)
 
 			assert.Equal(t, tt.wantNetworks, fake.networks)
+			for _, address := range fake.addresses {
+				assert.Equal(t, tt.wantAddress, address)
+			}
 			assert.Len(t, log.Events(t), tt.wantWarnings)
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)

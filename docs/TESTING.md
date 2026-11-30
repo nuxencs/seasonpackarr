@@ -136,10 +136,12 @@ code of the real binary.
   - An invalid config returns an error, and the port stays closed until
     `start` returns.
   - A valid config serves an authenticated endpoint.
-  - A wildcard host (`0.0.0.0`) serves, also when another listener holds only
-    the IPv6 port.
-  - A port that another listener holds returns one error with the address,
-    the cause, and the fix, and start logs no listen failure.
+  - Each host form serves: `127.0.0.1`, `0.0.0.0`, an empty host, `::`, and
+    `::1`. A wildcard host also serves when another listener holds only the
+    IPv6 port.
+  - A port that another listener holds returns one error with the address
+    (in brackets for an IPv6 host), the cause, and the fix, and start logs no
+    listen failure.
   - A changed `apiToken` in the file is accepted after the reload.
   - A canceled context shuts down the service.
   - Without a config file and a config directory, the database goes below the
