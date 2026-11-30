@@ -547,8 +547,9 @@ The `search` settings connect seasonpackarr to Prowlarr for RSS monitoring and s
 ## Environment variables
 
 Each setting has an environment variable with the `SEASONPACKARR__` prefix. Environment variables override
-`config.yaml`. The repository's [`docker-compose.yml`](../docker-compose.yml) lists all of them. The variables that few
-setups need are commented-out lines.
+`config.yaml`, also when seasonpackarr reloads `config.yaml`. The repository's
+[`docker-compose.yml`](../docker-compose.yml) lists all of them. Each variable of a setting is a commented-out line, so
+the settings come from `config.yaml`. Uncomment a variable only when you want it to override `config.yaml`.
 
 Variable names follow the rule of the operating system. On Windows, names have no case, so `Seasonpackarr__Host` also
 sets `host`. On other systems, write the names in upper case, as this guide shows them.

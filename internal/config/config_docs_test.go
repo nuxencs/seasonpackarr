@@ -17,6 +17,7 @@ import (
 
 	"github.com/nuxencs/seasonpackarr/internal/domain"
 
+	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -66,6 +67,57 @@ func TestComposeExample_ListsEachDeclaredVariable(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(named)) {
 		assert.True(t, slices.Contains(declared, name), "%s names %s, which is not a declared variable", composeExampleFile, name)
 	}
+}
+
+// composeVariables returns the environment map of the seasonpackarr service in the example file, as YAML values.
+func composeVariables(t *testing.T) map[string]any {
+	t.Helper()
+	contents, err := os.ReadFile(filepath.Join("../..", composeExampleFile))
+	require.NoError(t, err)
+	parsed, err := yaml.Parser().Unmarshal(contents)
+	require.NoError(t, err)
+	services, ok := parsed["services"].(map[string]any)
+	require.True(t, ok, "%s has no services", composeExampleFile)
+	service, ok := services["seasonpackarr"].(map[string]any)
+	require.True(t, ok, "%s has no seasonpackarr service", composeExampleFile)
+	variables, _ := service["environment"].(map[string]any)
+	return variables
+}
+
+// INSTALL.md (Docker): start the container once, then edit /config/config.yaml as in "First configuration". The
+// variables of the example file must not override those edits or a later edit of another setting.
+func TestComposeExample_KeepsEditedConfigFile(t *testing.T) {
+	// Compose rejects an empty environment map, so one variable stays active. It overrides no key of config.yaml.
+	// An entry with no value counts too, because Compose then copies the variable from the shell.
+	variables := composeVariables(t)
+	require.Equal(t, map[string]any{envPrefix + disableConfigFileEnv: false}, variables,
+		"%s must set only %s; a variable of a setting overrides each edit of it in config.yaml",
+		composeExampleFile, envPrefix+disableConfigFileEnv)
+	var environ []string
+	for name, value := range variables {
+		environ = append(environ, fmt.Sprintf("%s=%v", name, value))
+	}
+
+	saveDir := t.TempDir()
+	edited := strings.NewReplacer(
+		`host: "127.0.0.1"`, `host: "qbittorrent"`,
+		`port: 8080`, `port: 8081`,
+		`password: "adminadmin"`, `password: "my-password"`,
+		`savePath: ""`, `savePath: '`+saveDir+`'`, // single quotes keep the backslashes of a Windows path
+		`# smartMode: false`, `smartMode: true`,
+		`logLevel: "DEBUG"`, `logLevel: "INFO"`,
+	).Replace(defaultConfigFile)
+
+	cfg, err := loadWithFile(t, edited, environ...)
+	require.NoError(t, err)
+
+	client := cfg.Clients["default"]
+	require.NotNil(t, client)
+	assert.Equal(t, "qbittorrent", client.Host, "the edited client host")
+	assert.Equal(t, 8081, client.Port, "the edited client port")
+	assert.Equal(t, "my-password", client.Password, "the edited client password")
+	assert.True(t, cfg.SmartMode, "the edited smartMode")
+	assert.Equal(t, "INFO", cfg.LogLevel, "the edited logLevel")
 }
 
 const configGuideFile = "docs/CONFIGURATION.md"
