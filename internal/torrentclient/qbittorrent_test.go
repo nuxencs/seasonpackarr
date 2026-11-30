@@ -624,6 +624,61 @@ func TestQbitImportDestination_ReadsVersionOnlyBelowParentSavePath(t *testing.T)
 	assert.Equal(t, domain.StatusImportConfigError, ImportStatusCode(err))
 }
 
+// TestQbitImportDestination_RefusesUnsafeCategoryName: a category-only import
+// refuses two names with 459 before it makes a hardlink. A name with a space at
+// the start or end goes to another folder in qBittorrent, because the add
+// sends the name without the space. A name with .. gives a folder that leaves
+// the path that the name extends: the default save path, or the save path of
+// the nearest ancestor category. A .. that stays below that path keeps its
+// folder, and so does each name outside a category-only import.
+func TestQbitImportDestination_RefusesUnsafeCategoryName(t *testing.T) {
+	const qbit439, qbit524 = "2.8.2", "2.15.1"
+	tests := []struct {
+		name       string
+		category   string
+		policy     domain.ImportPolicy
+		manualMode bool // Auto TMM off, so the default save path applies
+		apiVersion string
+		want       string
+		wantErr    string
+	}{
+		{name: "space at the start", category: " tv", wantErr: "starts or ends with white space"},
+		{name: "space at the end", category: "tv ", wantErr: "starts or ends with white space"},
+		{name: "space at the end in manual mode", category: "tv ", manualMode: true, want: "/downloads"},
+		{name: "space at the end with a download path", category: "tv ", policy: domain.ImportPolicy{DownloadPath: "/incomplete", ContentLayout: "subfolder"}, want: "/downloads/tv"},
+		{name: "dot dot", category: "..", wantErr: "leaves /downloads"},
+		{name: "dot dot below a name", category: "x/../..", apiVersion: qbit439, wantErr: "leaves /downloads"},
+		{name: "dot dot that stays below the default save path", category: "x/..", apiVersion: qbit439, want: "/downloads"},
+		{name: "dot dot below a parent with a path", category: "tv/..", apiVersion: qbit524, wantErr: "leaves /data/television"},
+		{name: "dot dot below an implicit subcategory", category: "x/y/..", apiVersion: qbit524, want: "/downloads/x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policy := tt.policy
+			policy.Category = tt.category
+			q := newTestQbitClient(&fakeQbitAPI{
+				categories: map[string]qbittorrent.Category{
+					"tv":        {Name: "tv", SavePath: "/data/television"},
+					tt.category: {Name: tt.category},
+				},
+				defaultSave: "/downloads",
+				preferences: qbittorrent.AppPreferences{AutoTmmEnabled: !tt.manualMode},
+				apiVersion:  tt.apiVersion,
+			}, policy)
+
+			destination, err := q.ImportDestination(t.Context())
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Equal(t, domain.StatusImportConfigError, ImportStatusCode(err))
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Clean(filepath.FromSlash(tt.want)), destination.Root())
+		})
+	}
+}
+
 // TestQbitImportDestination_DownloadPathKeepsCategoryFolder: a policy with a
 // download path sends the save path to qBittorrent, so the folder stays as in
 // earlier versions, below the parent and with the raw name, on each version.

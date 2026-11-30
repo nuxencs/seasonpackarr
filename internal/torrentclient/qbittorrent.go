@@ -566,6 +566,11 @@ type categoryPathRules struct {
 // connected qBittorrent, so the hardlinks go where qBittorrent looks.
 func (q *qbitClient) qbitCategoryPathRules(categoryName string, categories map[string]qbittorrent.Category, preferences qbittorrent.AppPreferences) (categoryPathRules, error) {
 	rules := categoryPathRules{validPath: true}
+	// The add sends the name without this white space, so qBittorrent would
+	// use the folder of another category.
+	if strings.TrimSpace(categoryName) != categoryName {
+		return rules, importErr(ImportStageConfig, fmt.Errorf("qbittorrent category %q starts or ends with white space, which seasonpackarr removes when it adds the torrent; rename the category in qBittorrent and in import.category", categoryName))
+	}
 	if strings.TrimSpace(categories[categoryName].SavePath) != "" {
 		return rules, nil
 	}
@@ -617,22 +622,26 @@ func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName s
 		return path, nil
 	}
 
-	var resolve func(string) (string, error)
-	resolve = func(name string) (string, error) {
+	// resolve returns the base of a category, the default save path or the
+	// nearest save path of the category or an ancestor, and the implicit path
+	// that the names give below it.
+	var resolve func(string) (string, string, error)
+	resolve = func(name string) (string, string, error) {
 		if name == "" {
-			return defaultSavePath()
+			base, err := defaultSavePath()
+			return base, "", err
 		}
 
 		categorySavePath := strings.TrimSpace(categories[name].SavePath)
 		if categorySavePath != "" {
 			if filepath.IsAbs(filepath.FromSlash(categorySavePath)) {
-				return categorySavePath, nil
+				return categorySavePath, "", nil
 			}
 			basePath, err := defaultSavePath()
 			if err != nil {
-				return "", err
+				return "", "", err
 			}
-			return filepath.Join(basePath, categorySavePath), nil
+			return filepath.Join(basePath, categorySavePath), "", nil
 		}
 
 		parent, child := "", name
@@ -642,21 +651,30 @@ func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName s
 			}
 		}
 
-		basePath, err := resolve(parent)
+		base, implicit, err := resolve(parent)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if rules.validPath {
 			child = qbitInvalidPathChars.ReplaceAllString(child, " ")
 		}
-		return filepath.Join(basePath, child), nil
+		return base, filepath.Join(implicit, child), nil
 	}
 
-	path, err := resolve(categoryName)
+	base, implicit, err := resolve(categoryName)
+	if err != nil {
+		return "", err
+	}
+	// A name with .. can give a folder above the path that it extends. Hardlink
+	// target paths are safety-critical, so the import refuses such a name.
+	if rules.validPath && (implicit == ".." || strings.HasPrefix(implicit, ".."+string(filepath.Separator))) {
+		return "", importErr(ImportStageConfig, fmt.Errorf("qbittorrent category %q gives a folder that leaves %s; rename the category or give it its own save path in qBittorrent", categoryName, base))
+	}
+	path := filepath.Join(base, implicit)
 	if rules.trimPath {
 		path = strings.TrimSpace(path)
 	}
-	return path, err
+	return path, nil
 }
 
 // followsParentCategory reports whether qBittorrent builds the implicit path of

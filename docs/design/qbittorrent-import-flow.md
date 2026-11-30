@@ -77,11 +77,18 @@ own save path, because only then do the two rules give different folders.
 supported version. A name that ends with one of these characters gives a
 folder that ends with a space. qBittorrent 4.3 removes it, because it trims
 the whole save path, and 4.4 and newer keep it, so seasonpackarr reads the
-version for such a name. qBittorrent before 4.5 also removes the spaces at
-the ends of the name before the replacement, and seasonpackarr does not copy
-this.
+version for such a name.
 A policy with a download path sends its save path, so it keeps the folder of
 earlier seasonpackarr versions: below the parent, with the name unchanged.
+
+A category-only import refuses two names with `459`. A name with white space at
+the start or end goes to another folder, because the add sends the name without
+it. A name with `..` can give a folder above the path that the name extends:
+the default save path, or the save path of the nearest ancestor category.
+Hardlink target paths are safety-critical, so the import refuses such a name
+and does not copy the qBittorrent result. A `..` that stays below that path,
+such as `x/..`, keeps its folder. `TestQbitDaemon_ImportDestinationRefusesUnsafeCategoryName`
+checks both refusals against each supported version.
 An explicit save or download path also sends the resolved final save path,
 which opts that torrent out of Auto TMM.
 
