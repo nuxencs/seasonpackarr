@@ -45,8 +45,10 @@ func TestBegin_ErrorClasses(t *testing.T) {
 	}{
 		{"invalid interval", func(s *domain.Search) { s.RequestInterval = "soon" }, false, discovery.ErrInvalidSettings, "invalid search.requestInterval"},
 		{"negative interval", func(s *domain.Search) { s.RequestInterval = "-1s" }, false, discovery.ErrInvalidSettings, "invalid search.requestInterval"},
-		{"invalid url", func(s *domain.Search) { s.ProwlarrURL = "ftp://prowlarr.invalid" }, false, discovery.ErrInvalidSettings, "Prowlarr URL must be an HTTP(S) base URL without credentials, query, or fragment"},
-		{"missing api key", func(s *domain.Search) { s.APIKey = "" }, false, discovery.ErrInvalidSettings, "Prowlarr API key is required"},
+		// The config load accepts a service without search settings, so the discovery run names the missing keys.
+		{"no search settings", func(s *domain.Search) { s.ProwlarrURL, s.APIKey = "", "" }, false, discovery.ErrInvalidSettings, "search.prowlarrURL (SEASONPACKARR__SEARCH_PROWLARR_URL) is required for a discovery run"},
+		{"invalid url", func(s *domain.Search) { s.ProwlarrURL = "ftp://prowlarr.invalid" }, false, discovery.ErrInvalidSettings, "search.prowlarrURL (SEASONPACKARR__SEARCH_PROWLARR_URL): Prowlarr URL must be an HTTP(S) base URL without credentials, query, or fragment"},
+		{"missing api key", func(s *domain.Search) { s.APIKey = " " }, false, discovery.ErrInvalidSettings, "search.apiKey (SEASONPACKARR__SEARCH_API_KEY) is required for a discovery run"},
 		{"closed store", func(*domain.Search) {}, true, discovery.ErrDatabase, "could not access database; check service logs"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

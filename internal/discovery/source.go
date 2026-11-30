@@ -10,7 +10,9 @@ package discovery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -142,10 +144,19 @@ func (s *Source) begin(ctx context.Context, settings domain.Search, kind Kind) (
 	if err != nil || spacing < 0 {
 		return nil, classError{ErrInvalidSettings, errors.New("invalid search.requestInterval")}
 	}
+	// The config load accepts a service without search settings, so a run names the key to set. The texts follow
+	// those of the config load.
+	switch {
+	case settings.ProwlarrURL == "":
+		return nil, classError{ErrInvalidSettings, errors.New("search.prowlarrURL (SEASONPACKARR__SEARCH_PROWLARR_URL) is required for a discovery run")}
+	case strings.TrimSpace(settings.APIKey) == "":
+		return nil, classError{ErrInvalidSettings, errors.New("search.apiKey (SEASONPACKARR__SEARCH_API_KEY) is required for a discovery run")}
+	}
 	if s.client == nil || s.prowlarrURL != settings.ProwlarrURL || s.prowlarrKey != settings.APIKey {
 		client, err := prowlarr.New(settings.ProwlarrURL, settings.APIKey, spacing, s.transport)
 		if err != nil {
-			return nil, classError{ErrInvalidSettings, err}
+			// The checks above leave only an invalid URL.
+			return nil, classError{ErrInvalidSettings, fmt.Errorf("search.prowlarrURL (SEASONPACKARR__SEARCH_PROWLARR_URL): %w", err)}
 		}
 		s.client = client
 		s.prowlarrURL = settings.ProwlarrURL
