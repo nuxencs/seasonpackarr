@@ -37,7 +37,7 @@ func (p SeasonPack) Season() SeasonKey { return p.season }
 type Relation int
 
 const (
-	// OtherSeason means that the other release is of another season.
+	// OtherSeason means that the other release is of another season, or of another show by its country tag.
 	OtherSeason Relation = iota
 	// OtherReleaseVariant means the same season, and one property of the release variant differs.
 	OtherReleaseVariant
@@ -54,7 +54,7 @@ const (
 // before a fuzzy matching setting changes them. Other relations give a zero
 // mismatch.
 func (p SeasonPack) Compare(other *rls.Release) (Relation, Mismatch) {
-	if SeasonKeyOf(other, p.fuzzyMatching) != p.season {
+	if SeasonKeyOf(other, p.fuzzyMatching) != p.season || otherShow(p.release.Region, other.Region) {
 		return OtherSeason, Mismatch{}
 	}
 	if mismatch, ok := p.variantMismatch(other); ok {
@@ -89,8 +89,17 @@ func (p SeasonPack) variantMismatch(other *rls.Release) (Mismatch, bool) {
 		return Mismatch{Field: MismatchHDR, Want: pack.HDR, Got: other.HDR}, true
 	case pack.Collection != other.Collection:
 		return Mismatch{Field: MismatchStreamingService, Want: pack.Collection, Got: other.Collection}, true
+	// A season pack with "Part 1" or "Vol 1" holds only some episodes, so it is not the full season or another part.
+	// Only packs compare it: rls reads the episode title of an episode as its subtitle.
+	case other.Type.Is(rls.Series) && normalizeSubtitle(pack.Subtitle) != normalizeSubtitle(other.Subtitle):
+		return Mismatch{Field: MismatchSubtitle, Want: pack.Subtitle, Got: other.Subtitle}, true
 	}
 	return Mismatch{}, false
+}
+
+// normalizeSubtitle drops the spaces of a normalized subtitle, so "Part.1" and "PART1" are one part.
+func normalizeSubtitle(subtitle string) string {
+	return strings.ReplaceAll(rls.MustNormalize(subtitle), " ", "")
 }
 
 // simplifyWEB reads WEB-DL as WEB when simplify is set.

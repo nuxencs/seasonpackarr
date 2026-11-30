@@ -127,6 +127,42 @@ func TestSeasonKeyOf(t *testing.T) {
 			b:             "Show 12 S03 1080p WEB-DL DDP 5.1 H.264-GRP",
 			fuzzyMatching: domain.FuzzyMatching{SkipYearCompare: true},
 		},
+		// The key has no country tag. SeasonPack.Compare keeps two different tags apart.
+		{
+			name: "country tags share one key",
+			a:    "The.Office.US.S01.1080p.BluRay.x264-ROVERS",
+			b:    "The.Office.UK.S01E01.1080p.BluRay.x264-ROVERS",
+			same: true,
+		},
+		{
+			name:          "ampersand and the word and",
+			a:             "Will & Grace (1998) - S11E01 - Title [AMZN WEBDL-1080p][EAC3 5.1][h264]-NTb.mkv",
+			b:             "Will.and.Grace.S11.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb",
+			fuzzyMatching: domain.FuzzyMatching{SkipYearCompare: true},
+			same:          true,
+		},
+		{
+			name: "ampersand between dots",
+			a:    "Law.&.Order.S23.1080p.WEB.h264-ETHEL",
+			b:    "Law.and.Order.S23E01.1080p.WEB.h264-ETHEL",
+			same: true,
+		},
+		{
+			name: "word and on both sides",
+			a:    "Law.and.Order.S23.1080p.WEB.h264-ETHEL",
+			b:    "Law and Order S23E01 1080p WEB h264-ETHEL",
+			same: true,
+		},
+		{
+			name: "ampersand with no spaces is part of a word",
+			a:    "Rizzoli&Isles.S01.1080p.WEB-DL.DD5.1.H.264-NTb",
+			b:    "Rizzoli.and.Isles.S01E01.1080p.WEB-DL.DD5.1.H.264-NTb",
+		},
+		{
+			name: "ampersand does not stand for another word",
+			a:    "Law.&.Order.S23.1080p.WEB.h264-ETHEL",
+			b:    "Law.Order.S23E01.1080p.WEB.h264-ETHEL",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

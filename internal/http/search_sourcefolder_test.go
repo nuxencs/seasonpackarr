@@ -13,6 +13,7 @@ import (
 
 	"github.com/nuxencs/seasonpackarr/internal/domain"
 	"github.com/nuxencs/seasonpackarr/internal/torrentclient"
+	"github.com/nuxencs/seasonpackarr/internal/torrents"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -232,4 +233,63 @@ func TestRSS_StartsNoSourceFolderScan(t *testing.T) {
 	assert.Zero(t, report.ScannedFiles)
 	assert.Zero(t, report.Requests)
 	assert.Zero(t, f.torrentClient.ImportCalls)
+}
+
+// Sonarr writes "Will & Grace" and the feed has "Will.and.Grace". The RSS group of the file matches the listing.
+func TestRSS_AmpersandTitleMatchesListingWithAnd(t *testing.T) {
+	const pack = "Will.and.Grace.S11.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb"
+	f := newSearchFixture(t, fixtureOptions{packEpisodes: 1, threshold: 1})
+	data, err := torrents.TorrentFromRls(pack, 1)
+	require.NoError(t, err)
+	f.titles = []string{pack}
+	f.torrentByTitle = map[string][]byte{pack: data}
+	cfg := f.config.Snapshot()
+	cfg.FuzzyMatching.SkipYearCompare = true
+	cfg.FuzzyMatching.SimplifyWebCompare = true
+	f.config.Store(cfg)
+	folder := f.addNewSourceFolder(t)
+	file := filepath.Join(folder, "Will & Grace (1998)", "Season 11", "Will & Grace (1998) - S11E01 - Title [AMZN WEBDL-1080p][EAC3 5.1][h264]-NTb.mkv")
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+	writeEpisode(t, file)
+	f.inventory.ReadAtStartup(t.Context(), f.config)
+
+	report := f.runRSS(t)
+
+	require.Empty(t, report.Failures)
+	assert.Equal(t, 1, report.Groups)
+	require.NotEmpty(t, report.Outcomes)
+	assert.Equal(t, "imported", report.Outcomes[0].Status, report.Outcomes[0].Reason)
+	assert.Equal(t, 1, f.torrentClient.ImportCalls)
+}
+
+// The US show and the UK show are one search group, because the query has no country tag. The candidate check keeps
+// them apart, so the UK pack links the UK file and not the US file of the same size.
+func TestSearch_CountryTagsShareGroupAndImportOwnShow(t *testing.T) {
+	const pack = "The.Office.UK.S01.1080p.BluRay.x264-ROVERS"
+	f := newSearchFixture(t, fixtureOptions{packEpisodes: 1, threshold: 1})
+	data, err := torrents.TorrentFromRls(pack, 1)
+	require.NoError(t, err)
+	f.titles = []string{pack}
+	f.torrentByTitle = map[string][]byte{pack: data}
+	f.releaseName = pack
+	cfg := f.config.Snapshot()
+	cfg.Search.IndexerIDs = []int{1}
+	f.config.Store(cfg)
+	folder := f.addNewSourceFolder(t)
+	// The US file is first in the walk, so a missing country check would link it.
+	us := filepath.Join(folder, "A", "The.Office.US.S01E01.1080p.BluRay.x264-ROVERS.mkv")
+	uk := filepath.Join(folder, "B", "The.Office.UK.S01E01.1080p.BluRay.x264-ROVERS.mkv")
+	for _, file := range []string{us, uk} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+		writeEpisode(t, file)
+	}
+
+	report := f.runExact(t, false)
+
+	require.Empty(t, report.Failures)
+	assert.Equal(t, 1, report.Groups)
+	assert.Equal(t, []string{"The Office S01"}, f.queries)
+	require.Len(t, report.Outcomes, 1)
+	require.Equal(t, "imported", report.Outcomes[0].Status, report.Outcomes[0].Reason)
+	f.requireImportedFrom(t, uk)
 }

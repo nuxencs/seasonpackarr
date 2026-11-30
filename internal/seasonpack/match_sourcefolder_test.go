@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/nuxencs/seasonpackarr/internal/domain"
+	"github.com/nuxencs/seasonpackarr/internal/torrentclient/torrentclienttest"
+	"github.com/nuxencs/seasonpackarr/internal/torrents"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -117,4 +119,175 @@ func TestMatch_FetchesTorrentForSourceFolderFile(t *testing.T) {
 	require.NoError(t, outcome.Err)
 	assert.Equal(t, &Coverage{Reusable: 1, Total: 1}, outcome.Coverage)
 	assert.Zero(t, pack.client.FileBatchCalls, "a client with no torrent candidate needs no file-detail read")
+}
+
+// matchFolderFile scans a source folder that holds one file with fileName, and matches the pack with two episodes.
+func matchFolderFile(t *testing.T, packName, fileName string, cfg domain.Config) Outcome {
+	t.Helper()
+	return matchFolderFiles(t, packName, 2, cfg, fileName)
+}
+
+// matchFolderFiles scans a source folder that holds a file for each of fileNames, and matches the pack with episodes.
+func matchFolderFiles(t *testing.T, packName string, episodes int, cfg domain.Config, fileNames ...string) Outcome {
+	t.Helper()
+	torrentBytes, err := torrents.TorrentFromRls(packName, episodes)
+	require.NoError(t, err)
+	folder := t.TempDir()
+	for _, fileName := range fileNames {
+		path := filepath.Join(folder, "Show", "Season 01", fileName)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		writeEpisode(t, path)
+	}
+	cfg = withSourceFolders(cfg, folder)
+	f := newFixture(&torrentclienttest.Client{ImportRoot: t.TempDir()})
+	f.scanSourceFolders(t, cfg)
+
+	return f.processor.Match(t.Context(), f.client(t, "default", cfg), packName, TorrentBytes(torrentBytes))
+}
+
+// Sonarr writes the quality WEBDL for a scene WEB release, and HDR10 from the media info where the scene pack says HDR.
+// docs/CONFIGURATION.md#sources-and-hdr-formats-in-file-names tells the user to set simplifyWebCompare and
+// simplifyHdrCompare for this reason.
+func TestMatch_SourceFolderTRaSHNameOfSceneWEBRelease(t *testing.T) {
+	tests := []struct {
+		name     string
+		pack     string
+		file     string
+		simplify bool
+		want     domain.StatusCode
+	}{
+		{
+			name:     "1080p",
+			pack:     "The.Bear.S03.1080p.WEB.h264-SuccessfulCrab",
+			file:     "The Bear (2022) - S03E01 - Tomorrow [WEBDL-1080p][EAC3 5.1][h264]-SuccessfulCrab.mkv",
+			simplify: true,
+			want:     domain.StatusSuccessfulMatch,
+		},
+		{
+			name:     "2160p HDR",
+			pack:     "The.Bear.S03.2160p.WEB.H265.HDR-SuccessfulCrab",
+			file:     "The Bear (2022) - S03E01 - Tomorrow [WEBDL-2160p][HDR10][EAC3 5.1][h265]-SuccessfulCrab.mkv",
+			simplify: true,
+			want:     domain.StatusSuccessfulMatch,
+		},
+		{
+			name: "no simplify settings",
+			pack: "The.Bear.S03.1080p.WEB.h264-SuccessfulCrab",
+			file: "The Bear (2022) - S03E01 - Tomorrow [WEBDL-1080p][EAC3 5.1][h264]-SuccessfulCrab.mkv",
+			want: domain.StatusNoMatches,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newConfig()
+			cfg.FuzzyMatching.SkipYearCompare = true
+			cfg.FuzzyMatching.SimplifyWebCompare = tt.simplify
+			cfg.FuzzyMatching.SimplifyHdrCompare = tt.simplify
+
+			outcome := matchFolderFile(t, tt.pack, tt.file, cfg)
+
+			assert.Equal(t, tt.want, outcome.Status, "error: %v", outcome.Err)
+		})
+	}
+}
+
+// Sonarr writes the series title with "&" (Will & Grace, Law & Order), and scene names spell it "and".
+func TestMatch_SourceFolderAmpersandTitle(t *testing.T) {
+	cfg := newConfig()
+	cfg.FuzzyMatching.SkipYearCompare = true
+	cfg.FuzzyMatching.SimplifyWebCompare = true
+
+	outcome := matchFolderFile(t,
+		"Will.and.Grace.S11.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb",
+		"Will & Grace (1998) - S11E01 - Title [AMZN WEBDL-1080p][EAC3 5.1][h264]-NTb.mkv",
+		cfg,
+	)
+
+	assert.Equal(t, domain.StatusSuccessfulMatch, outcome.Status, "error: %v", outcome.Err)
+	assert.Equal(t, &Coverage{Reusable: 1, Total: 2}, outcome.Coverage)
+}
+
+// Sonarr writes a country tag as "(US)" or "(UK)" after the series title. The file does not join the scene pack of
+// another country, and it joins a scene pack with no tag, which often has a year in its place.
+func TestMatch_SourceFolderCountryTag(t *testing.T) {
+	tests := []struct {
+		name string
+		pack string
+		file string
+		want domain.StatusCode
+	}{
+		{
+			name: "US file, US pack",
+			pack: "The.Office.US.S01.1080p.BluRay.x264-ROVERS",
+			file: "The Office (US) (2005) - S01E01 - Pilot [Bluray-1080p][DTS 5.1][x264]-ROVERS.mkv",
+			want: domain.StatusSuccessfulMatch,
+		},
+		{
+			name: "UK file, UK pack",
+			pack: "The.Office.UK.S01.1080p.BluRay.x264-ROVERS",
+			file: "The Office (UK) (2001) - S01E01 - Downsize [Bluray-1080p][DTS 2.0][x264]-ROVERS.mkv",
+			want: domain.StatusSuccessfulMatch,
+		},
+		{
+			name: "US file, UK pack",
+			pack: "The.Office.UK.S01.1080p.BluRay.x264-ROVERS",
+			file: "The Office (US) (2005) - S01E01 - Pilot [Bluray-1080p][DTS 5.1][x264]-ROVERS.mkv",
+			want: domain.StatusNoMatches,
+		},
+		{
+			name: "US file, pack with a year and no tag",
+			pack: "House.of.Cards.2013.S01.1080p.BluRay.x264-ROVERS",
+			file: "House of Cards (US) (2013) - S01E01 - Chapter 1 [Bluray-1080p][DTS 5.1][x264]-ROVERS.mkv",
+			want: domain.StatusSuccessfulMatch,
+		},
+		{
+			name: "file with no tag, US pack",
+			pack: "Ghosts.US.S01.1080p.WEB.h264-SYNCOPY",
+			file: "Ghosts (2021) - S01E01 - Pilot [WEB-1080p][EAC3 5.1][h264]-SYNCOPY.mkv",
+			want: domain.StatusSuccessfulMatch,
+		},
+		{
+			name: "no tag on both sides",
+			pack: "Shameless.S01.1080p.BluRay.x264-ROVERS",
+			file: "Shameless (2011) - S01E01 - Pilot [Bluray-1080p][DTS 5.1][x264]-ROVERS.mkv",
+			want: domain.StatusSuccessfulMatch,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newConfig()
+			cfg.FuzzyMatching.SkipYearCompare = true
+
+			outcome := matchFolderFile(t, tt.pack, tt.file, cfg)
+
+			assert.Equal(t, tt.want, outcome.Status, "error: %v", outcome.Err)
+		})
+	}
+}
+
+// A library with the US show, the UK show, and a name with no country tag. The files all have the size of the files in
+// the torrent, so only the country check keeps the file of the other show out.
+func TestMatch_SourceFolderCountryTagsInOneLibrary(t *testing.T) {
+	files := []string{
+		"The.Office.US.S01E01.1080p.BluRay.x264-ROVERS.mkv",
+		"The.Office.UK.S01E02.1080p.BluRay.x264-ROVERS.mkv",
+		"The.Office.S01E03.1080p.BluRay.x264-ROVERS.mkv",
+	}
+	tests := []struct {
+		name string
+		pack string
+		want *Coverage
+	}{
+		{name: "US pack", pack: "The.Office.US.S01.1080p.BluRay.x264-ROVERS", want: &Coverage{Reusable: 2, Total: 3}},
+		{name: "UK pack", pack: "The.Office.UK.S01.1080p.BluRay.x264-ROVERS", want: &Coverage{Reusable: 2, Total: 3}},
+		{name: "pack with no tag", pack: "The.Office.S01.1080p.BluRay.x264-ROVERS", want: &Coverage{Reusable: 3, Total: 3}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			outcome := matchFolderFiles(t, tt.pack, 3, newConfig(), files...)
+
+			require.NoError(t, outcome.Err)
+			assert.Equal(t, tt.want, outcome.Coverage)
+		})
+	}
 }

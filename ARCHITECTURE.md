@@ -114,10 +114,10 @@
 
 ### Release Matching
 
-- Implemented in `internal/release/`. Only this package decides if two releases are of one season or of one release variant. Other packages ask it and do not compare titles, years, seasons, or release properties themselves. The search group key (show title and season, no year) is not a match decision.
+- Implemented in `internal/release/`. Only this package decides if two releases are of one season or of one release variant. Other packages ask it and do not compare titles, years, seasons, or release properties themselves. The search group key (show title and season, no year and no country tag) is not a match decision, but it takes its title rule from `release.NormalizeTitle`.
 - Concerns: the season, the release variant (resolution, source, release group, cut, edition, repack status, HDR, streaming service), episode identity
-- `release.SeasonKeyOf` gives the season key of a parsed release under the fuzzy matching settings. The key is opaque and comparable. The inventory groups its entries by this key, and its season lookup takes one.
-- `release.NewSeasonPack` makes a season pack value from a parsed release name. It answers false for a name that is not a season pack (not of the series type, or with a file extension). `SeasonPack.Compare` takes one other parsed release and gives one relation: other season, other release variant, same pack, or compatible. It checks the season first, so no caller can skip it. "Same pack" also needs a release of the series type, so an `S01E00` episode is compatible and not the pack. For "other release variant", the `release.Mismatch` holds the first property that differs, with the value of the season pack as `Want` and the value of the other release as `Got`.
+- `release.SeasonKeyOf` gives the season key of a parsed release under the fuzzy matching settings. The key is opaque and comparable. The inventory groups its entries by this key, and its season lookup takes one. The key has no country tag, because a name with no tag joins a name with a tag. `SeasonPack.Compare` keeps two different tags apart.
+- `release.NewSeasonPack` makes a season pack value from a parsed release name. It answers false for a name that is not a season pack (not of the series type, or with a file extension). `SeasonPack.Compare` takes one other parsed release and gives one relation: other season, other release variant, same pack, or compatible. It checks the season first, so no caller can skip it. "Same pack" also needs a release of the series type, so an `S01E00` episode is compatible and not the pack. A season pack with another subtitle (`Part 1`) is another release variant. For "other release variant", the `release.Mismatch` holds the first property that differs, with the value of the season pack as `Want` and the value of the other release as `Got`.
 - The candidate check, the covered episodes of a search, and the selected release variants of a search are the callers of the compare. The episode matcher uses the same `release.Mismatch` type for its diagnostics.
 - Risk: false positives cause wrong hardlinks; false negatives cause unnecessary downloads
 
@@ -226,7 +226,7 @@
   an episode torrent or file when a season pack torrent of the client is
   compatible with it. It counts torrents and files in separate report fields.
   It groups the other episodes by show title and season number, so
-  one search covers all years and clients. It gives each listing to the
+  one search covers all years, country tags, and clients. It gives each listing to the
   season pack processor, and it accepts one pack for each season and release
   variant on one endpoint.
 - Discovery uses the candidate check for a dry run, the match with a fetch for
