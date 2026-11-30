@@ -257,8 +257,9 @@ func TestCandidate_PartialSeasonPackIsNotTheAnnouncedPack(t *testing.T) {
 	}
 }
 
-// A country tag names another show: The Office (UK) is not The Office (US). The season pack of one show in the client
-// gives no 210 for the season pack of the other show, and its episodes are no candidates.
+// Two different country tags name two shows: The Office (UK) is not The Office (US). The season pack of one show in the
+// client gives no 210 for the season pack of the other show, and its episodes are no candidates. A name with no tag can
+// be either show, so it joins a name with a tag, as before country tags were compared.
 func TestCandidate_CountryTagSeparatesShows(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -276,7 +277,19 @@ func TestCandidate_CountryTagSeparatesShows(t *testing.T) {
 			name:     "pack with no tag in client, US pack announced",
 			client:   "Ghosts.S04.1080p.WEB.h264-SYNCOPY",
 			announce: "Ghosts.US.S04.1080p.WEB.h264-SYNCOPY",
-			want:     domain.StatusNoMatches,
+			want:     domain.StatusAlreadyInClient,
+		},
+		{
+			name:     "episode with no tag in client, US pack announced",
+			client:   "Ghosts.S04E01.1080p.WEB.h264-SYNCOPY",
+			announce: "Ghosts.US.S04.1080p.WEB.h264-SYNCOPY",
+			want:     domain.StatusSuccessfulMatch,
+		},
+		{
+			name:     "US episode in client, pack with no tag announced",
+			client:   "Ghosts.US.S04E01.1080p.WEB.h264-SYNCOPY",
+			announce: "Ghosts.S04.1080p.WEB.h264-SYNCOPY",
+			want:     domain.StatusSuccessfulMatch,
 		},
 		{
 			name:     "UK episode in client, US pack announced",
@@ -310,6 +323,46 @@ func TestCandidate_CountryTagSeparatesShows(t *testing.T) {
 			outcome := f.processor.Candidate(t.Context(), f.defaultClient(t), tt.announce)
 
 			assert.Equal(t, tt.want, outcome.Status, "client %q, announce %q", tt.client, tt.announce)
+		})
+	}
+}
+
+// A client with the US show, the UK show, and a name with no country tag. A pack with a tag gets the name of its own
+// show and the name with no tag. A pack with no tag gets each name, because it can be either show.
+func TestCandidate_CountryTagsInOneClient(t *testing.T) {
+	const (
+		us     = "The.Office.US.S01E01.1080p.BluRay.x264-ROVERS"
+		uk     = "The.Office.UK.S01E02.1080p.BluRay.x264-ROVERS"
+		noTag  = "The.Office.S01E03.1080p.BluRay.x264-ROVERS"
+		suffix = ".S01.1080p.BluRay.x264-ROVERS"
+	)
+	tests := []struct {
+		name     string
+		announce string
+		want     []string
+	}{
+		{name: "US pack", announce: "The.Office.US" + suffix, want: []string{us, noTag}},
+		{name: "UK pack", announce: "The.Office.UK" + suffix, want: []string{uk, noTag}},
+		{name: "pack with no tag", announce: "The.Office" + suffix, want: []string{us, uk, noTag}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			torrentClient := &torrentclienttest.Client{}
+			for _, name := range []string{us, uk, noTag} {
+				torrentClient.Torrents = append(torrentClient.Torrents, torrentclient.Torrent{Name: name, Hash: name})
+			}
+			f := newFixture(torrentClient)
+
+			outcome := f.processor.Candidate(t.Context(), f.defaultClient(t), tt.announce)
+
+			require.Equal(t, domain.StatusSuccessfulMatch, outcome.Status)
+			var candidates []string
+			for _, event := range f.log.Events(t) {
+				if event["message"] == "client release passed candidate gate" {
+					candidates = append(candidates, event["client_release"].(string))
+				}
+			}
+			assert.ElementsMatch(t, tt.want, candidates)
 		})
 	}
 }

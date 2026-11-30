@@ -37,7 +37,7 @@ func (p SeasonPack) Season() SeasonKey { return p.season }
 type Relation int
 
 const (
-	// OtherSeason means that the other release is of another season.
+	// OtherSeason means that the other release is of another season, or of another show by its country tag.
 	OtherSeason Relation = iota
 	// OtherReleaseVariant means the same season, and one property of the release variant differs.
 	OtherReleaseVariant
@@ -54,7 +54,7 @@ const (
 // before a fuzzy matching setting changes them. Other relations give a zero
 // mismatch.
 func (p SeasonPack) Compare(other *rls.Release) (Relation, Mismatch) {
-	if SeasonKeyOf(other, p.fuzzyMatching) != p.season {
+	if SeasonKeyOf(other, p.fuzzyMatching) != p.season || otherShow(p.release.Region, other.Region) {
 		return OtherSeason, Mismatch{}
 	}
 	if mismatch, ok := p.variantMismatch(other); ok {

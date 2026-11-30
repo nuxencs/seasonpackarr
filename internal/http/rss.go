@@ -20,8 +20,7 @@ func rssGroup(title string, groups map[seasonSearchKey]*seasonSearch) *seasonSea
 	if !parsed.Type.Is(rls.Series) || parsed.Series <= 0 || parsed.Episode != 0 {
 		return nil
 	}
-	key := seasonSearchKey{Title: rls.MustNormalize(parsed.Title), Season: parsed.Series}
-	return groups[key]
+	return groups[seasonSearchKeyOf(&parsed)]
 }
 
 // pollRSS evaluates the relevant listings of the feed of each indexer. The

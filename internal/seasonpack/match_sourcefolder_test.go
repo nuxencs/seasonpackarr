@@ -199,8 +199,8 @@ func TestMatch_SourceFolderAmpersandTitle(t *testing.T) {
 	assert.Equal(t, &Coverage{Reusable: 1, Total: 2}, outcome.Coverage)
 }
 
-// Sonarr writes a country tag as "(US)" or "(UK)" after the series title. The file joins the scene pack of its own
-// country only.
+// Sonarr writes a country tag as "(US)" or "(UK)" after the series title. The file does not join the scene pack of
+// another country, and it joins a scene pack with no tag, which often has a year in its place.
 func TestMatch_SourceFolderCountryTag(t *testing.T) {
 	tests := []struct {
 		name string
@@ -225,6 +225,18 @@ func TestMatch_SourceFolderCountryTag(t *testing.T) {
 			pack: "The.Office.UK.S01.1080p.BluRay.x264-ROVERS",
 			file: "The Office (US) (2005) - S01E01 - Pilot [Bluray-1080p][DTS 5.1][x264]-ROVERS.mkv",
 			want: domain.StatusNoMatches,
+		},
+		{
+			name: "US file, pack with a year and no tag",
+			pack: "House.of.Cards.2013.S01.1080p.BluRay.x264-ROVERS",
+			file: "House of Cards (US) (2013) - S01E01 - Chapter 1 [Bluray-1080p][DTS 5.1][x264]-ROVERS.mkv",
+			want: domain.StatusSuccessfulMatch,
+		},
+		{
+			name: "file with no tag, US pack",
+			pack: "Ghosts.US.S01.1080p.WEB.h264-SYNCOPY",
+			file: "Ghosts (2021) - S01E01 - Pilot [WEB-1080p][EAC3 5.1][h264]-SYNCOPY.mkv",
+			want: domain.StatusSuccessfulMatch,
 		},
 		{
 			name: "no tag on both sides",
