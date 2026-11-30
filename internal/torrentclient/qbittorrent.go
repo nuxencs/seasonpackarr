@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/nuxencs/seasonpackarr/internal/domain"
 	"github.com/nuxencs/seasonpackarr/internal/errtrace"
@@ -61,6 +62,10 @@ var (
 	// qbitAlwaysSubcategoriesVersion is the WebAPI version of qBittorrent 5.2,
 	// which always uses subcategories and no longer reports use_subcategories.
 	qbitAlwaysSubcategoriesVersion = semver.MustParse("2.15.0")
+	// qbitKeepsPathSpaceVersion is the WebAPI version of qBittorrent 4.4. Older
+	// versions trim the save path, so the space that replaces a character at
+	// the end of a category name is lost.
+	qbitKeepsPathSpaceVersion = semver.MustParse("2.8.4")
 	// qbitInvalidPathChars are the characters that qBittorrent replaces with one
 	// space in an implicit category path (Utils::Fs::toValidPath).
 	qbitInvalidPathChars = regexp.MustCompile(`[:?"*<>|]+`)
@@ -479,6 +484,9 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 	}
 
 	var actualPath string
+	// keepSpace keeps white space at the end of a path that copies the
+	// qBittorrent category rules, because qBittorrent 4.4 and newer keep it.
+	keepSpace := false
 	if q.policy.SavePath != "" {
 		actualPath = q.policy.SavePath
 	} else {
@@ -519,6 +527,7 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 			if err != nil {
 				return placement.Destination{}, err
 			}
+			keepSpace = categoryOnly
 		}
 	}
 
@@ -536,6 +545,9 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 	}
 
 	root := normalizePath(actualPath)
+	if keepSpace {
+		root = filepath.Clean(filepath.FromSlash(actualPath))
+	}
 	if resolvedLayout == qbittorrent.ContentLayoutSubfolderNone {
 		return placement.FlatDestination(root), nil
 	}
@@ -547,20 +559,32 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 type categoryPathRules struct {
 	followParent bool // a subcategory goes below the path of its parent category
 	validPath    bool // each run of :?"*<>| in a name becomes one space
+	trimPath     bool // white space at the ends of the save path goes away
 }
 
 // qbitCategoryPathRules returns the rules of Session::categorySavePath of the
 // connected qBittorrent, so the hardlinks go where qBittorrent looks.
 func (q *qbitClient) qbitCategoryPathRules(categoryName string, categories map[string]qbittorrent.Category, preferences qbittorrent.AppPreferences) (categoryPathRules, error) {
 	rules := categoryPathRules{validPath: true}
-	// The parent walk changes the path only below an ancestor with its own
-	// save path, so only then does the version need a read.
-	if strings.TrimSpace(categories[categoryName].SavePath) != "" || !hasAncestorSavePath(categoryName, categories) {
+	if strings.TrimSpace(categories[categoryName].SavePath) != "" {
 		return rules, nil
 	}
 	var err error
-	rules.followParent, err = q.followsParentCategory(preferences)
-	return rules, err
+	// The parent walk changes the path only below an ancestor with its own
+	// save path, so only then does the version need a read.
+	if hasAncestorSavePath(categoryName, categories) {
+		if rules.followParent, err = q.followsParentCategory(preferences); err != nil {
+			return rules, err
+		}
+	}
+	if implicit := qbitInvalidPathChars.ReplaceAllString(categoryName, " "); strings.TrimRightFunc(implicit, unicode.IsSpace) != implicit {
+		keepsSpace, err := q.webAPIAtLeast(qbitKeepsPathSpaceVersion)
+		if err != nil {
+			return rules, err
+		}
+		rules.trimPath = !keepsSpace
+	}
+	return rules, nil
 }
 
 func hasAncestorSavePath(categoryName string, categories map[string]qbittorrent.Category) bool {
@@ -628,27 +652,34 @@ func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName s
 		return filepath.Join(basePath, child), nil
 	}
 
-	return resolve(categoryName)
+	path, err := resolve(categoryName)
+	if rules.trimPath {
+		path = strings.TrimSpace(path)
+	}
+	return path, err
 }
 
 // followsParentCategory reports whether qBittorrent builds the implicit path of
 // a subcategory below the path of its parent category.
 func (q *qbitClient) followsParentCategory(preferences qbittorrent.AppPreferences) (bool, error) {
-	atLeast := func(version *semver.Version) (bool, error) {
-		ok, err := q.c.RequiresMinVersion(version)
-		if err != nil && !errors.Is(err, qbittorrent.ErrUnsupportedVersion) {
-			return false, importErr(ImportStageConfig, errtrace.WithStack(fmt.Errorf("could not read qbittorrent WebAPI version: %w", err)))
-		}
-		return ok, nil
-	}
-	always, err := atLeast(qbitAlwaysSubcategoriesVersion)
+	always, err := q.webAPIAtLeast(qbitAlwaysSubcategoriesVersion)
 	if err != nil || always {
 		return always, err
 	}
 	if !preferences.UseSubcategories {
 		return false, nil
 	}
-	return atLeast(qbitParentCategoryPathVersion)
+	return q.webAPIAtLeast(qbitParentCategoryPathVersion)
+}
+
+// webAPIAtLeast reports whether the WebAPI version is version or newer. The
+// client keeps the version after the first read.
+func (q *qbitClient) webAPIAtLeast(version *semver.Version) (bool, error) {
+	ok, err := q.c.RequiresMinVersion(version)
+	if err != nil && !errors.Is(err, qbittorrent.ErrUnsupportedVersion) {
+		return false, importErr(ImportStageConfig, errtrace.WithStack(fmt.Errorf("could not read qbittorrent WebAPI version: %w", err)))
+	}
+	return ok, nil
 }
 
 // Import adds the parsed season pack to qBittorrent and returns without waiting

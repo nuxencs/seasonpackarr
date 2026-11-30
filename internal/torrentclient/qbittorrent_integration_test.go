@@ -215,6 +215,7 @@ func TestQbitDaemon_ImportDestinationMatchesCategoryPath(t *testing.T) {
 				{"non-ASCII", fmt.Sprintf("Séries %d", suffix)},
 				{"colon", fmt.Sprintf("tv:anime %d", suffix)},
 				{"each invalid character", fmt.Sprintf(`a:b?c"d*e<f>g|h %d`, suffix)},
+				{"invalid character at the end", fmt.Sprintf("tv %d:", suffix)},
 				{"subcategory of parent with path", parent + "/child"},
 				{"subcategory of implicit parent", fmt.Sprintf("tv:x %d/child", suffix)},
 			}
@@ -237,7 +238,7 @@ func TestQbitDaemon_ImportDestinationMatchesCategoryPath(t *testing.T) {
 
 					tor, active := waitQbitActive(t, c, pack.Hashes.Legacy)
 					t.Logf("category %q: import root %q, qBittorrent save path %q", tt.category, root, tor.SavePath)
-					assert.Equal(t, root, normalizePath(tor.SavePath), "qBittorrent must save where the hardlinks are")
+					assert.Equal(t, root, filepath.Clean(tor.SavePath), "qBittorrent must save where the hardlinks are")
 					assert.True(t, active, "torrent not active: state=%s", tor.State)
 					assertPartialProgress(t, tor.Progress, daemontest.PackEpisodes)
 				})

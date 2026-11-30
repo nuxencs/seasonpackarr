@@ -574,6 +574,9 @@ func TestQbitImportDestination_ImplicitCategoryPathMatchesQbit(t *testing.T) {
 		{name: "subcategory on 5.2.4", category: "tv/hd", apiVersion: qbit524, want: "/data/television/hd"},
 		{name: "subcategory with colon on 5.2.4", category: "tv/hd:x", apiVersion: qbit524, want: "/data/television/hd x"},
 		{name: "subcategory of implicit parent with colon", category: "tv:a/hd", apiVersion: qbit524, want: "/downloads/tv a/hd"},
+		{name: "colon at the end keeps the space", category: "tv:", apiVersion: qbit467, want: "/downloads/tv "},
+		{name: "colon at the end on 4.3.9", category: "tv:", apiVersion: qbit439, want: "/downloads/tv"},
+		{name: "colon at the end of the parent", category: "tv:/hd", apiVersion: qbit439, want: "/downloads/tv /hd"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -589,7 +592,7 @@ func TestQbitImportDestination_ImplicitCategoryPathMatchesQbit(t *testing.T) {
 
 			destination, err := q.ImportDestination(t.Context())
 			require.NoError(t, err)
-			assert.Equal(t, placement.PackFolderDestination(normalizePath(tt.want)), destination)
+			assert.Equal(t, placement.PackFolderDestination(tt.want), destination)
 		})
 	}
 }
