@@ -209,6 +209,7 @@ func waitFor(timeout time.Duration, condition func() bool) bool {
 
 // logEvent is the part of a log file line that the tests read.
 type logEvent struct {
+	Level             string   `json:"level"`
 	Message           string   `json:"message"`
 	ClientName        string   `json:"clientname"`
 	Clients           []string `json:"clients"`
@@ -410,6 +411,41 @@ func TestStartCommand_ServesAuthenticatedEndpoint(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, run.post(t, "wrong-token"))
 	assert.Equal(t, domain.StatusDecodingError.Code(), run.post(t, startTestToken))
 	assert.FileExists(t, filepath.Join(dir, "seasonpackarr.db"))
+}
+
+// A default config listens on the wildcard host 0.0.0.0, so start must serve there as on a fixed host.
+func TestStartCommand_ServesOnWildcardHost(t *testing.T) {
+	dir := t.TempDir()
+	port := reservePort(t)
+	config := newStartConfig(port, startTestToken, filepath.Join(dir, "seasonpackarr.log"), "  {}\n")
+	require.Contains(t, config, "host: 127.0.0.1\n")
+	writeConfig(t, dir, strings.Replace(config, "host: 127.0.0.1\n", "host: 0.0.0.0\n", 1))
+
+	run := runStart(t, dir, port)
+
+	assert.Equal(t, http.StatusUnauthorized, run.post(t, ""))
+}
+
+// A second instance, or another program, on the port must stop start with one error that names the address, the
+// cause, and the fix. Start must not retry the listen, so the log has no listen failure of its own.
+func TestStartCommand_NamesPortInUseAndTheFix(t *testing.T) {
+	held, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = held.Close() })
+	port := held.Addr().(*net.TCPAddr).Port
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "seasonpackarr.log")
+	writeConfig(t, dir, newStartConfig(port, startTestToken, logPath, "  {}\n"))
+
+	run := launchStart(t, dir, port, nil)
+
+	require.Equal(t, 1, run.wait(t), run.stderr)
+	assert.Equal(t, fmt.Sprintf(
+		"Error: listen tcp 127.0.0.1:%d: bind: address already in use; stop the other program on this port, or set port (SEASONPACKARR__PORT) to a free port\n",
+		port), run.stderr)
+	assert.False(t, hasLogEvent(t, logPath, func(event logEvent) bool {
+		return event.Level == "error" || event.Level == "warn"
+	}), "start logged the listen failure in addition to its error")
 }
 
 // TestStartCommand_KeepsDatabaseInDataDirectoryOfItsEnvironment: without a config file and a config directory, the

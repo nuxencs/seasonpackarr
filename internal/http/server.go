@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"syscall"
 	"time"
 
 	"github.com/nuxencs/seasonpackarr/internal/config"
@@ -74,39 +75,51 @@ func (s *Server) Open(ctx context.Context) error {
 		s.inv.ScheduleSourceFolderScans(scanCtx, s.cfg)
 	})
 	defer s.lifecycleTasks.cancel()
-	var err error
 	snapshot := s.cfg.Snapshot()
-	addr := fmt.Sprintf("%s:%d", snapshot.Host, snapshot.Port)
-
-	for _, proto := range []string{"tcp", "tcp4", "tcp6"} {
-		if err = s.tryToServe(ctx, addr, proto); err == nil {
-			return nil
-		}
-		s.log.Error().Err(err).Msgf("Failed to start %s server on %s", proto, addr)
-	}
-
-	return fmt.Errorf("unable to start server on any protocol")
-}
-
-func (s *Server) tryToServe(ctx context.Context, addr, proto string) error {
-	listener, err := new(net.ListenConfig).Listen(ctx, proto, addr)
+	listener, err := listen(ctx, s.log, new(net.ListenConfig).Listen, snapshot.Host, snapshot.Port)
 	if err != nil {
-		return errtrace.WithStack(err)
+		return err
 	}
 
-	s.log.Info().Msgf("Starting server on %s with %s", listener.Addr().String(), proto)
+	s.log.Info().Msgf("Starting server on %s", listener.Addr().String())
 
 	s.httpServer = http.Server{
-		Addr:              addr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
+	// A Serve error comes after a good listen, so it starts no second listen.
 	if err := s.httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return errtrace.WithStack(err)
+		return errtrace.WithStack(fmt.Errorf("server stopped unexpectedly: %w", err))
 	}
 
 	return nil
+}
+
+// listenFunc has the signature of (*net.ListenConfig).Listen, so the tests can make a listen fail.
+type listenFunc func(ctx context.Context, network, address string) (net.Listener, error)
+
+// listen opens the API listener. For a wildcard host, tcp listens on IPv4 and IPv6 and can fail where IPv6 is broken,
+// so only a wildcard host retries with tcp4. A port in use fails on each network, so it gets no retry.
+func listen(ctx context.Context, log logger.Logger, listenFn listenFunc, host string, port int) (net.Listener, error) {
+	addr := fmt.Sprintf("%s:%d", host, port)
+	listener, err := listenFn(ctx, "tcp", addr)
+	if err == nil {
+		return listener, nil
+	}
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return nil, fmt.Errorf("%w; stop the other program on this port, or set port (SEASONPACKARR__PORT) to a free port", err)
+	}
+	if host != "" && !net.ParseIP(host).IsUnspecified() {
+		return nil, err
+	}
+	log.Warn().Err(err).Msgf("could not listen on %s with tcp, retrying with tcp4", addr)
+	listener, retryErr := listenFn(ctx, "tcp4", addr)
+	if retryErr != nil {
+		log.Warn().Err(retryErr).Msgf("could not listen on %s with tcp4", addr)
+		return nil, err
+	}
+	return listener, nil
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {

@@ -142,8 +142,9 @@ func runServer(ctx context.Context, srv managedServer) error {
 
 	select {
 	case err := <-serverErr:
+		// Open names the cause: a listen error with its fix, or a server that stopped unexpectedly.
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("server stopped unexpectedly: %w", err)
+			return err
 		}
 		return nil
 	case <-ctx.Done():
