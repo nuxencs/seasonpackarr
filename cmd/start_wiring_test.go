@@ -433,7 +433,7 @@ func requireIPv6Loopback(t *testing.T) {
 	require.NoError(t, listener.Close())
 }
 
-// The default config listens on the wildcard host 0.0.0.0. An IPv6 host needs brackets in the listen address.
+// The default config listens on the wildcard host 0.0.0.0. An IPv6 host works with and without brackets.
 func TestStartCommand_ServesOnEachHostForm(t *testing.T) {
 	tests := []struct {
 		host, clientHost string
@@ -444,6 +444,8 @@ func TestStartCommand_ServesOnEachHostForm(t *testing.T) {
 		{host: "", clientHost: "127.0.0.1"},
 		{host: "::", clientHost: "::1", ipv6: true},
 		{host: "::1", clientHost: "::1", ipv6: true},
+		{host: "[::]", clientHost: "::1", ipv6: true},
+		{host: "[::1]", clientHost: "::1", ipv6: true},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("host %q", tt.host), func(t *testing.T) {

@@ -62,6 +62,7 @@ func TestListen_RetriesWithTCP4OnlyForWildcardHost(t *testing.T) {
 		{name: "port in use on fixed host does not retry", host: "127.0.0.1", wantAddress: "127.0.0.1:42069", errs: []error{inUse}, wantNetworks: []string{"tcp"}, wantErr: inUse, wantText: portHint},
 		{name: "IPv6 port in use listens with tcp4", host: "0.0.0.0", wantAddress: "0.0.0.0:42069", errs: []error{inUse}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
 		{name: "port in use on both networks logs nothing", host: "0.0.0.0", wantAddress: "0.0.0.0:42069", errs: []error{inUse, listenError("tcp4", syscall.EADDRINUSE)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: inUse, wantText: portHint},
+		{name: "[::] retries", host: "[::]", wantAddress: "[::]:42069", errs: []error{noIPv6}, wantNetworks: []string{"tcp", "tcp4"}, wantWarnings: 1},
 		{name: ":: port in use on both networks logs nothing", host: "::", wantAddress: "[::]:42069", errs: []error{inUse, listenError("tcp4", syscall.EADDRINUSE)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: inUse, wantText: portHint},
 		{name: "failed retry returns the first cause", host: "0.0.0.0", wantAddress: "0.0.0.0:42069", errs: []error{noIPv6, listenError("tcp4", syscall.EACCES)}, wantNetworks: []string{"tcp", "tcp4"}, wantErr: noIPv6, wantWarnings: 2},
 	}

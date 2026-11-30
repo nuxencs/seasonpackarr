@@ -136,8 +136,8 @@ code of the real binary.
   - An invalid config returns an error, and the port stays closed until
     `start` returns.
   - A valid config serves an authenticated endpoint.
-  - Each host form serves: `127.0.0.1`, `0.0.0.0`, an empty host, `::`, and
-    `::1`. A wildcard host also serves when another listener holds only the
+  - Each host form serves: `127.0.0.1`, `0.0.0.0`, an empty host, and `::`
+    and `::1` with and without brackets. A wildcard host also serves when another listener holds only the
     IPv6 port.
   - A port that another listener holds returns one error with the address
     (in brackets for an IPv6 host), the cause, and the fix, and start logs no

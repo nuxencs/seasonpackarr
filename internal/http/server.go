@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -103,6 +104,8 @@ type listenFunc func(ctx context.Context, network, address string) (net.Listener
 // listen opens the API listener. For a wildcard host, tcp listens on IPv4 and IPv6. It fails where IPv6 is broken, or
 // where only the IPv6 port is in use, so a wildcard host retries with tcp4. A fixed host makes one try.
 func listen(ctx context.Context, log logger.Logger, listenFn listenFunc, host string, port int) (net.Listener, error) {
+	// A config can hold an IPv6 host with brackets ("[::1]"), and JoinHostPort adds them again.
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	listener, err := listenFn(ctx, "tcp", addr)
 	if err == nil {
