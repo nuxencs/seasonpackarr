@@ -679,3 +679,22 @@ func TestLink_OtherImportRootDoesNotWait(t *testing.T) {
 		t.Fatal("the link stage waits for the lock of another import root")
 	}
 }
+
+func TestLinkAttempt_RollbackPreservesReplacedTarget(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "import")
+	source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+	attempt := New(newPackInfo(t), FlatDestination(root)).BeginLinks()
+	t.Cleanup(attempt.Keep)
+	outcomes := attempt.Link([]PlannedLink{{Source: source, TorrentPath: episode1}})
+	require.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
+	target := filepath.Join(root, episode1)
+	require.NoError(t, os.Remove(target))
+	require.NoError(t, os.WriteFile(target, []byte("replacement"), 0o644))
+
+	require.NoError(t, attempt.Rollback())
+
+	contents, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "replacement", string(contents))
+}

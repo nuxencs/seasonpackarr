@@ -84,16 +84,16 @@ Current comparison logic checks:
   hardlink source and the import root are on different filesystems
 - the outcome of status `440` holds the error of the first failed link, so
   the response and the notification name the cause
-- `Link` records each folder below the import root that its own `Mkdir` call
-  made. A folder from before the call is not recorded. After a call with no
-  `Linked` outcome, it removes the recorded folders, children first, with
-  `os.Root.Remove`, which removes only an empty folder. It never removes the
-  import root. After a call with a link, each folder stays, because the client
-  download uses it. `os.Root.MkdirAll` still runs after the `Mkdir` calls,
+- Placement records the identity of each new hardlink and folder below the
+  import root. A batch with no links cleans up the folders it created. If the
+  import stops before calling the client, placement also rolls back entries
+  from any earlier batch of the same attempt. It checks each entry's identity
+  through `os.Root` before removing it and processes children first.
+  The import root, pre-existing entries, replacement entries, and nonempty
+  folders are preserved. `os.Root.MkdirAll` still runs after the `Mkdir` calls,
   because `Mkdir` gives "exists" for a symlink and does not check where it
-  points. `Link` calls for one import root run one at a time: two clients can
-  share an import root, so the cleanup of one call must not remove a folder
-  that another call is about to link into
+  points. Link attempts for one import root run one at a time, so cleanup
+  finishes before another attempt can reuse the targets
   (`TestLink_CleanupKeepsFolderOfConcurrentLink`). The lock is for each import
   root, so a stalled filesystem does not block other roots
   (`TestLink_OtherImportRootDoesNotWait`)

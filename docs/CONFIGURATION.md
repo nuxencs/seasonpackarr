@@ -478,8 +478,9 @@ When smart mode is on, the import checks the coverage again after it creates the
 the threshold, the import stops before it adds the torrent, and the response has status `230` (below threshold).
 Without smart mode, the import stops only when no link succeeds (status `440`).
 
-Links that the import already created stay in place. seasonpackarr does not delete them, because they could belong to
-another application.
+When the import stops before calling the client, seasonpackarr removes the links it created during that attempt.
+It preserves files and links that were already present. After it calls the client, it keeps the pack files because
+the client may have accepted the torrent even if it reports an error.
 
 Partial-season packs, specials, and torrents with an unusual file layout can give a different result than in v0.16.0.
 Check the first few matches, and change the threshold only if the result does not fit your preference.

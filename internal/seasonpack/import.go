@@ -114,7 +114,14 @@ func (c *call) importLocked(ctx context.Context, torrentBytes []byte) Outcome {
 		Msg("import destination resolved")
 
 	hardlinkStarted := time.Now()
-	hardlinkResult := c.createPlanHardlinks(plan, importDestination)
+	placed := placement.New(plan.info, importDestination)
+	attempt := placed.BeginLinks()
+	defer func() {
+		if err := attempt.Rollback(); err != nil {
+			c.log.Error().Err(err).Msg("could not remove all hardlinks created by the rejected import")
+		}
+	}()
+	hardlinkResult := c.createPlanHardlinks(plan, attempt)
 	if hardlinkResult.sourceMissing {
 		c.log.Warn().Msg("hardlink source disappeared; refreshing client inventory and import plan")
 		c.p.plans.drop(clientName, plan.hashes)
@@ -136,7 +143,7 @@ func (c *call) importLocked(ctx context.Context, torrentBytes []byte) Outcome {
 			Msg("import plan refreshed after missing hardlink source")
 
 		plan = refreshedPlan
-		hardlinkResult = c.createPlanHardlinks(plan, importDestination)
+		hardlinkResult = c.createPlanHardlinks(plan, attempt)
 	}
 
 	c.logHardlinkStage(plan, hardlinkResult, hardlinkStarted)
@@ -149,7 +156,9 @@ func (c *call) importLocked(ctx context.Context, torrentBytes []byte) Outcome {
 		return outcomeOf(domain.StatusBelowThreshold).withCoverage(achieved)
 	}
 
-	dataComplete := placement.New(plan.info, importDestination).Complete()
+	dataComplete := placed.Complete()
+	// Once the client can receive the add, its result may be uncertain.
+	attempt.Keep()
 	clientImportStarted := time.Now()
 	c.clientImportStarted = true
 	// A caller disconnect must not interrupt a started client mutation and
@@ -187,9 +196,9 @@ type hardlinkAttemptResult struct {
 	firstErr error
 }
 
-func (c *call) createPlanHardlinks(plan importPlan, importDestination placement.Destination) hardlinkAttemptResult {
+func (c *call) createPlanHardlinks(plan importPlan, attempt *placement.LinkAttempt) hardlinkAttemptResult {
 	result := hardlinkAttemptResult{}
-	outcomes := placement.New(plan.info, importDestination).Link(plan.links)
+	outcomes := attempt.Link(plan.links)
 	for index, outcome := range outcomes {
 		source := plan.links[index].Source
 		_, fromFolder := plan.folderSources[source]
