@@ -92,11 +92,11 @@ Current comparison logic checks:
   The import root, pre-existing entries, replacement entries, and nonempty
   folders are preserved. `os.Root.MkdirAll` still runs after the `Mkdir` calls,
   because `Mkdir` gives "exists" for a symlink and does not check where it
-  points. Link attempts for one import root run one at a time, so cleanup
-  finishes before another attempt can reuse the targets
-  (`TestLink_CleanupKeepsFolderOfConcurrentLink`). The lock is for each import
-  root, so a stalled filesystem does not block other roots
-  (`TestLink_OtherImportRootDoesNotWait`)
+  points. An attempt reserves the resolved import root before creating it.
+  Two attempts wait on each other when their roots are equal or one contains
+  the other, so cleanup finishes before another attempt can reuse the same
+  targets. The request context can end the wait. Attempts on unrelated roots
+  proceed independently.
 - the on-disk rule is size-only. A file that the client preallocated to its
   full size passes, and the data check of the client during the import finds
   the missing pieces

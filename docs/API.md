@@ -89,8 +89,10 @@ clientname`. Letter case does not matter, so `clientName` is the same key as
   pack through the client's import policy. If a planned source file disappears,
   it refreshes the client inventory and the plan once and tries again. If the
   coverage of the created hardlinks falls below the smart mode threshold, it
-  does not add the pack. Hardlinks that were created stay in place, so a retry
-  is safe.
+  does not add the pack and returns status `230`. If import stops before calling
+  the client, it removes the links created by that attempt and preserves
+  pre-existing links. Once the client call begins, the pack files stay in place
+  because the client may have accepted the torrent before returning an error.
 
 A successful import means the client accepted the pack. The client checks the
 data and starts the torrent after the response. seasonpackarr does not wait for

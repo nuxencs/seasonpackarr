@@ -878,8 +878,8 @@ func TestImportEndpoint_RejectsRefreshedPlanBelowThreshold(t *testing.T) {
 	require.Equal(t, 2, f.torrentClient.TorrentCalls)
 	require.Equal(t, 3, f.torrentClient.FileCalls)
 	require.Zero(t, f.torrentClient.ImportCalls)
-	require.NoDirExists(t, filepath.Join(f.importDir, f.releaseName))
-	require.FileExists(t, filepath.Join(f.sourceDir, "Lifecycle.S01E01.1080p.WEB-DL.H.264-RlsGrp.mkv"))
+	assert.NoDirExists(t, filepath.Join(f.importDir, f.releaseName))
+	assert.FileExists(t, filepath.Join(f.sourceDir, "Lifecycle.S01E01.1080p.WEB-DL.H.264-RlsGrp.mkv"))
 }
 
 func TestEndpoints_AcceptMP4EpisodesAndIgnoreExtraVideos(t *testing.T) {
@@ -1333,13 +1333,13 @@ func TestImportEndpoint_MutationFailuresRemainSafeAndRetryable(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []byte("conflict"), contents, "an unrelated target must never be overwritten")
 		newTarget := filepath.Join(targetDir, "Lifecycle.S01E03.1080p.WEB-DL.H.264-RlsGrp.mkv")
-		require.NoFileExists(t, newTarget, "the rejected attempt must remove its link")
+		assert.NoFileExists(t, newTarget, "the rejected attempt must remove its link")
 		require.NoError(t, os.Remove(conflictingTarget))
 
 		res = f.postJSON(t, "/api/import", f.packPayload())
 		require.Equal(t, domain.StatusSuccessfulHardlink.Code(), res.Code)
 		require.Equal(t, 1, f.torrentClient.ImportCalls)
-		require.FileExists(t, newTarget, "a retry must recreate the link")
+		assert.FileExists(t, newTarget, "a retry must recreate the link")
 	})
 
 	t.Run("all conflicting targets prevent import", func(t *testing.T) {

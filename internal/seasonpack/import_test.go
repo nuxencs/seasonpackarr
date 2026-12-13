@@ -468,9 +468,9 @@ func TestImport_StopsBeforeClientImportWhenAchievedCoverageIsBelowThreshold(t *t
 	contents, err := os.ReadFile(pack.target(2))
 	require.NoError(t, err)
 	require.Equal(t, []byte("conflict"), contents, "an unrelated target must never be overwritten")
-	require.FileExists(t, pack.target(1), "preserve a pre-existing hardlink")
-	require.NoFileExists(t, pack.target(3), "remove the hardlink created by this import")
-	require.FileExists(t, pack.source(3), "preserve the reusable episode")
+	assert.FileExists(t, pack.target(1), "preserve a pre-existing hardlink")
+	assert.NoFileExists(t, pack.target(3), "remove the hardlink created by this import")
+	assert.FileExists(t, pack.source(3), "preserve the reusable episode")
 }
 
 // fakeBlockingClient holds each client import until resume is closed.

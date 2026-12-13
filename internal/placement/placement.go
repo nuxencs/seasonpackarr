@@ -7,13 +7,13 @@
 package placement
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/nuxencs/seasonpackarr/internal/errtrace"
 	"github.com/nuxencs/seasonpackarr/internal/torrents"
@@ -93,29 +93,13 @@ func New(info torrents.Info, destination Destination) Placement {
 	return Placement{info: info, destination: destination}
 }
 
-// importRootLocks holds one *sync.Mutex for each import root. Two clients can
-// share an import root, and the cleanup of one link stage must not remove a
-// folder that another stage made or found and is about to link into. A lock for
-// each root keeps a stalled filesystem from blocking the stages of other roots.
-// The config gives few import roots, so the map does not grow without bound.
-var importRootLocks sync.Map
-
-// lockImportRoot locks the import root and returns the unlock function.
-func lockImportRoot(root string) func() {
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		root = resolved
-	}
-	lock, _ := importRootLocks.LoadOrStore(filepath.Clean(root), new(sync.Mutex))
-	mu := lock.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
-}
+var importRoots rootLocks
 
 // Link makes the planned hardlinks and returns one outcome for each link in
 // input order. A failure of the import root gives each link the same error.
-// Link calls for one import root run one at a time.
+// Link calls for overlapping import roots run one at a time.
 func (p Placement) Link(links []PlannedLink) []Outcome {
-	attempt := p.BeginLinks()
+	attempt := p.BeginLinks(context.Background())
 	defer attempt.Keep()
 	return attempt.Link(links)
 }
@@ -123,6 +107,7 @@ func (p Placement) Link(links []PlannedLink) []Outcome {
 // LinkAttempt tracks the entries created before the torrent client takes over.
 // It holds the import root lock across batches, including an import plan refresh.
 type LinkAttempt struct {
+	ctx       context.Context
 	placement Placement
 	root      *os.Root
 	unlock    func()
@@ -134,9 +119,10 @@ type createdEntry struct {
 	info fs.FileInfo
 }
 
-// BeginLinks starts a link attempt. The caller must finish it with Keep or Rollback.
-func (p Placement) BeginLinks() *LinkAttempt {
-	return &LinkAttempt{placement: p}
+// BeginLinks starts an attempt whose wait for an import root stops on cancellation.
+// The caller must finish it with Keep or Rollback.
+func (p Placement) BeginLinks(ctx context.Context) *LinkAttempt {
+	return &LinkAttempt{ctx: ctx, placement: p}
 }
 
 // Keep leaves the links in place and releases the import root.
@@ -178,11 +164,20 @@ func (a *LinkAttempt) Link(links []PlannedLink) []Outcome {
 		return failAll(errtrace.WithStack(fmt.Errorf("torrent %q is not a directory torrent", a.placement.info.Name())))
 	}
 	if a.root == nil {
-		root, err := a.placement.openRoot(true)
+		path, err := resolveImportRoot(a.placement.destination.root)
+		if err != nil {
+			return failAll(errtrace.WithStack(err))
+		}
+		unlock, err := importRoots.lock(a.ctx, path)
 		if err != nil {
 			return failAll(err)
 		}
-		a.unlock = lockImportRoot(a.placement.destination.root)
+		root, err := a.placement.openRoot(true)
+		if err != nil {
+			unlock()
+			return failAll(err)
+		}
+		a.unlock = unlock
 		a.root = root
 	}
 

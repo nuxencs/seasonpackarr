@@ -5,12 +5,14 @@ package placement
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nuxencs/seasonpackarr/internal/torrents"
@@ -663,7 +665,8 @@ func TestLink_CleanupKeepsFolderOfConcurrentLink(t *testing.T) {
 // test holds the lock of one root, as a stalled link stage does.
 func TestLink_OtherImportRootDoesNotWait(t *testing.T) {
 	dir := t.TempDir()
-	unlock := lockImportRoot(filepath.Join(dir, "stalled"))
+	unlock, err := importRoots.lock(t.Context(), filepath.Join(dir, "stalled"))
+	require.NoError(t, err)
 	defer unlock()
 	source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
 	// newPackInfo uses require, so it runs on the test goroutine.
@@ -684,7 +687,7 @@ func TestLinkAttempt_RollbackPreservesReplacedTarget(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "import")
 	source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
-	attempt := New(newPackInfo(t), FlatDestination(root)).BeginLinks()
+	attempt := New(newPackInfo(t), FlatDestination(root)).BeginLinks(t.Context())
 	t.Cleanup(attempt.Keep)
 	outcomes := attempt.Link([]PlannedLink{{Source: source, TorrentPath: episode1}})
 	require.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
@@ -697,4 +700,81 @@ func TestLinkAttempt_RollbackPreservesReplacedTarget(t *testing.T) {
 	contents, err := os.ReadFile(target)
 	require.NoError(t, err)
 	assert.Equal(t, "replacement", string(contents))
+}
+
+func TestLinkAttempt_OverlappingDestinationsWaitForRollback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "import")
+		source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+		info := newPackInfo(t)
+		links := []PlannedLink{{Source: source, TorrentPath: episode1}}
+		first := New(info, PackFolderDestination(root)).BeginLinks(t.Context())
+		defer first.Keep()
+		require.Equal(t, Linked, first.Link(links)[0].Status)
+
+		packRoot := filepath.Join(root, packName)
+		flat := New(info, FlatDestination(packRoot))
+		done := make(chan []Outcome, 1)
+		go func() { done <- flat.Link(links) }()
+		synctest.Wait()
+		require.Empty(t, done, "the flat import must wait while the pack-folder import can roll back")
+
+		require.NoError(t, first.Rollback())
+		outcomes := <-done
+		require.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
+		requireSameFile(t, source, filepath.Join(packRoot, episode1))
+	})
+}
+
+func TestLinkAttempt_CanceledWaitPreservesActiveAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "import")
+		source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+		info := newPackInfo(t)
+		first := New(info, FlatDestination(root)).BeginLinks(t.Context())
+		defer first.Keep()
+		require.Equal(t, Linked, first.Link([]PlannedLink{{Source: source, TorrentPath: episode1}})[0].Status)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		nested := filepath.Join(root, "nested")
+		second := New(info, FlatDestination(nested)).BeginLinks(ctx)
+		defer second.Keep()
+		done := make(chan []Outcome, 1)
+		go func() { done <- second.Link([]PlannedLink{{Source: source, TorrentPath: episode1}}) }()
+		synctest.Wait()
+		require.Empty(t, done)
+		assert.NoDirExists(t, nested, "waiting must not create an import root")
+
+		cancel()
+		synctest.Wait()
+		select {
+		case outcomes := <-done:
+			assert.ErrorIs(t, outcomes[0].Err, context.Canceled)
+		default:
+			t.Error("the wait did not end after cancellation")
+		}
+		assert.NoDirExists(t, nested)
+		requireSameFile(t, source, filepath.Join(root, episode1))
+	})
+}
+
+func TestResolveImportRoot_ResolvesSymlinkAboveMissingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "import")
+	require.NoError(t, os.Mkdir(root, 0o755))
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+
+	resolved, err := resolveImportRoot(filepath.Join(alias, "missing", "pack"))
+
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(canonicalRoot, "missing", "pack"), resolved)
+	assert.NoDirExists(t, resolved)
 }

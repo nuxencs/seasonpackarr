@@ -306,7 +306,8 @@
   each link in input order: linked, source missing, or failed with its error. It refuses a path that is not a file of
   the torrent, and it links only a directory torrent. It opens the import root one time for each call and makes the
   target folders through `os.Root`. When the import root cannot be made or opened, each link gets the same error.
-- The import uses a `LinkAttempt` to hold that root open and locked across link batches. On rejection before the
+- The import uses a `LinkAttempt` to hold that root open and locked across link batches. Attempts with the same or
+  overlapping resolved roots run serially. A request can cancel while it waits for a root. On rejection before the
   client import, placement removes only entries it created that still match their recorded identity. It releases the
   lock before the client import, when the links must stay available to the client.
 - `Complete` answers whether each file that is not a padding file is a regular file with the expected size at its

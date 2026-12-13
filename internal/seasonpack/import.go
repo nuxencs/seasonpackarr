@@ -115,7 +115,7 @@ func (c *call) importLocked(ctx context.Context, torrentBytes []byte) Outcome {
 
 	hardlinkStarted := time.Now()
 	placed := placement.New(plan.info, importDestination)
-	attempt := placed.BeginLinks()
+	attempt := placed.BeginLinks(ctx)
 	defer func() {
 		if err := attempt.Rollback(); err != nil {
 			c.log.Error().Err(err).Msg("could not remove all hardlinks created by the rejected import")
