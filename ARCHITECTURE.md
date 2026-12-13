@@ -306,6 +306,10 @@
   each link in input order: linked, source missing, or failed with its error. It refuses a path that is not a file of
   the torrent, and it links only a directory torrent. It opens the import root one time for each call and makes the
   target folders through `os.Root`. When the import root cannot be made or opened, each link gets the same error.
+- The import uses a `LinkAttempt` to hold that root open and locked across link batches. Attempts with the same or
+  overlapping resolved roots run serially. A request can cancel while it waits for a root. On rejection before the
+  client import, placement removes only entries it created that still match their recorded identity. It releases the
+  lock before the client import, when the links must stay available to the client.
 - `Complete` answers whether each file that is not a padding file is a regular file with the expected size at its
   hardlink target. The comparison is size-only. It reads each hardlink target through `os.Root`, as `Link` does, so
   a hardlink target behind a symlink that `os.Root` rejects is not complete. It makes nothing on disk.
@@ -338,7 +342,7 @@
 
 ### Cancellation And Shutdown
 
-- Each webhook passes its request context through planning: the inventory read, the file-detail reads, the wait for the endpoint import lock, and the read of the import destination. The hardlink step takes no context and runs to its end.
+- Each webhook passes its request context through planning: the inventory read, the file-detail reads, the wait for the endpoint import lock, the read of the import destination, and the wait for an overlapping import root. Once the import holds the root, the hardlink and rollback filesystem calls take no context and run to their end.
 - The torrent-client import runs with that context detached from cancellation, so a caller disconnect cannot leave a half-imported torrent stopped. Each adapter bounds its own client calls with timeouts.
 - Client imports do not wait for the client's data check. The client checks the data and starts the torrent by itself, so a request finishes within seconds.
 - qBittorrent polling stops at its own timeouts. The upstream qBittorrent API is context-free, so an in-flight library call can finish only when its own HTTP behavior returns.

@@ -456,6 +456,7 @@ func TestImport_StopsBeforeClientImportWhenAchievedCoverageIsBelowThreshold(t *t
 	pack := newPack(t, "Achieved", 3, 3)
 	f := newFixture(pack.client)
 	require.NoError(t, os.MkdirAll(filepath.Dir(pack.target(2)), 0o755))
+	require.NoError(t, os.Link(pack.source(1), pack.target(1)))
 	require.NoError(t, os.WriteFile(pack.target(2), []byte("conflict"), 0o644))
 
 	outcome := f.processor.Import(t.Context(), f.client(t, "default", newSmartConfig(0.75)), pack.name, pack.torrent)
@@ -467,6 +468,9 @@ func TestImport_StopsBeforeClientImportWhenAchievedCoverageIsBelowThreshold(t *t
 	contents, err := os.ReadFile(pack.target(2))
 	require.NoError(t, err)
 	require.Equal(t, []byte("conflict"), contents, "an unrelated target must never be overwritten")
+	assert.FileExists(t, pack.target(1), "preserve a pre-existing hardlink")
+	assert.NoFileExists(t, pack.target(3), "remove the hardlink created by this import")
+	assert.FileExists(t, pack.source(3), "preserve the reusable episode")
 }
 
 // fakeBlockingClient holds each client import until resume is closed.
@@ -597,6 +601,7 @@ func TestImport_RetryBuildsPlanAgainAfterFailedAttempt(t *testing.T) {
 	first := f.processor.Import(t.Context(), f.defaultClient(t), pack.name, pack.torrent)
 	require.Equal(t, domain.StatusAddTorrentError, first.Status)
 	require.Equal(t, Failed, first.Class())
+	require.FileExists(t, pack.target(1), "the client may have added the torrent before returning an error")
 	pack.client.ImportErr = nil
 	second := f.processor.Import(t.Context(), f.defaultClient(t), pack.name, pack.torrent)
 
