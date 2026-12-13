@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/autobrr/go-torrent/bencode"
 	"github.com/autobrr/go-torrent/metainfo"
+	zerologpkgerrors "github.com/rs/zerolog/pkgerrors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -686,20 +688,95 @@ func TestLink_OtherImportRootDoesNotWait(t *testing.T) {
 func TestLinkAttempt_RollbackPreservesReplacedTarget(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "import")
-	source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
-	attempt := New(newPackInfo(t), FlatDestination(root)).BeginLinks(t.Context())
+	source1 := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+	source2 := writeSource(t, filepath.Join(dir, "library"), "two.mkv")
+	attempt := New(newPackInfo(t), PackFolderDestination(root)).BeginLinks(t.Context())
 	t.Cleanup(attempt.Keep)
-	outcomes := attempt.Link([]PlannedLink{{Source: source, TorrentPath: episode1}})
+	outcomes := attempt.Link([]PlannedLink{
+		{Source: source1, TorrentPath: episode1},
+		{Source: source2, TorrentPath: episode2},
+	})
 	require.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
-	target := filepath.Join(root, episode1)
-	require.NoError(t, os.Remove(target))
-	require.NoError(t, os.WriteFile(target, []byte("replacement"), 0o644))
+	require.Equal(t, Linked, outcomes[1].Status, outcomes[1].Err)
+	packDir := filepath.Join(root, packName)
+	target1 := filepath.Join(packDir, episode1)
+	target2 := filepath.Join(packDir, episode2)
+	require.NoError(t, os.Remove(target1))
+	require.NoError(t, os.WriteFile(target1, []byte("replacement"), 0o644))
 
 	require.NoError(t, attempt.Rollback())
 
-	contents, err := os.ReadFile(target)
+	contents, err := os.ReadFile(target1)
 	require.NoError(t, err)
 	assert.Equal(t, "replacement", string(contents))
+	assert.NoFileExists(t, target2, "remove the other hardlink created by this attempt")
+	assert.DirExists(t, packDir, "preserve a created folder that is no longer empty")
+}
+
+func TestLinkAttempt_RollbackPreservesNonEmptyAndPreExistingFolders(t *testing.T) {
+	t.Run("external file in created pack folder", func(t *testing.T) {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "import")
+		source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+		attempt := New(newPackInfo(t), PackFolderDestination(root)).BeginLinks(t.Context())
+		t.Cleanup(attempt.Keep)
+		outcomes := attempt.Link([]PlannedLink{{Source: source, TorrentPath: episode1}})
+		require.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
+
+		packDir := filepath.Join(root, packName)
+		otherFile := filepath.Join(packDir, "notes.txt")
+		require.NoError(t, os.WriteFile(otherFile, []byte("keep"), 0o644))
+
+		require.NoError(t, attempt.Rollback())
+
+		assert.NoFileExists(t, filepath.Join(packDir, episode1))
+		assert.FileExists(t, otherFile)
+		assert.DirExists(t, packDir)
+	})
+
+	t.Run("nested created folder under pre-existing pack folder", func(t *testing.T) {
+		dir := t.TempDir()
+		root := filepath.Join(dir, "import")
+		packDir := filepath.Join(root, packName)
+		require.NoError(t, os.MkdirAll(packDir, 0o755))
+		source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+		info := newInfo(t, metainfo.Info{
+			Name:  packName,
+			Files: []metainfo.FileInfo{{Path: []string{"Extras", episode1}, Length: 7}},
+		})
+		attempt := New(info, PackFolderDestination(root)).BeginLinks(t.Context())
+		t.Cleanup(attempt.Keep)
+		outcomes := attempt.Link([]PlannedLink{{Source: source, TorrentPath: "Extras/" + episode1}})
+		require.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
+
+		require.NoError(t, attempt.Rollback())
+
+		assert.NoDirExists(t, filepath.Join(packDir, "Extras"))
+		assert.DirExists(t, packDir, "preserve a pre-existing empty pack folder")
+	})
+}
+
+func TestLinkAttempt_RollbackCapturesStackTraceOnUnexpectedError(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("read-only directory permissions do not block unlink on Windows or as root")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "import")
+	source := writeSource(t, filepath.Join(dir, "library"), "one.mkv")
+	attempt := New(newPackInfo(t), PackFolderDestination(root)).BeginLinks(t.Context())
+	t.Cleanup(attempt.Keep)
+	outcomes := attempt.Link([]PlannedLink{{Source: source, TorrentPath: episode1}})
+	require.Equal(t, Linked, outcomes[0].Status, outcomes[0].Err)
+
+	packDir := filepath.Join(root, packName)
+	require.NoError(t, os.Chmod(packDir, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(packDir, 0o755) })
+
+	err := attempt.Rollback()
+
+	require.ErrorIs(t, err, fs.ErrPermission)
+	assert.NotErrorIs(t, err, fs.ErrExist, "do not add a cascading non-empty directory error")
+	assert.NotNil(t, zerologpkgerrors.MarshalStack(err))
 }
 
 func TestLinkAttempt_OverlappingDestinationsWaitForRollback(t *testing.T) {

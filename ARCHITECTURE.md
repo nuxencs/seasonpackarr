@@ -342,7 +342,7 @@
 
 ### Cancellation And Shutdown
 
-- Each webhook passes its request context through planning: the inventory read, the file-detail reads, the wait for the endpoint import lock, and the read of the import destination. The hardlink step takes no context and runs to its end.
+- Each webhook passes its request context through planning: the inventory read, the file-detail reads, the wait for the endpoint import lock, the read of the import destination, and the wait for an overlapping import root. Once the import holds the root, the hardlink and rollback filesystem calls take no context and run to their end.
 - The torrent-client import runs with that context detached from cancellation, so a caller disconnect cannot leave a half-imported torrent stopped. Each adapter bounds its own client calls with timeouts.
 - Client imports do not wait for the client's data check. The client checks the data and starts the torrent by itself, so a request finishes within seconds.
 - qBittorrent polling stops at its own timeouts. The upstream qBittorrent API is context-free, so an in-flight library call can finish only when its own HTTP behavior returns.

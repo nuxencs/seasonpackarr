@@ -355,13 +355,17 @@ func (a *LinkAttempt) removeCreated(start int) error {
 				continue
 			}
 			err = a.root.Remove(entry.path)
+			// Preserve non-empty directories (ENOTEMPTY/EEXIST on Unix, ERROR_DIR_NOT_EMPTY on Windows).
+			if entry.info.IsDir() && errors.Is(err, fs.ErrExist) {
+				continue
+			}
 		}
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			failures = append(failures, err)
 		}
 	}
 	a.created = a.created[:start]
-	return errors.Join(failures...)
+	return errtrace.WithStack(errors.Join(failures...))
 }
 
 // linkError names the cause of a failed link between two filesystems, because the text of the system is not clear
