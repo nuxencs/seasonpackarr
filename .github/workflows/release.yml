@@ -27,7 +27,7 @@ concurrency:
 env:
   REGISTRY: ghcr.io
   REGISTRY_IMAGE: ghcr.io/${{ github.repository }}
-  GO_VERSION: '1.27.3'
+  GO_VERSION: '1.27.5'
 
 permissions:
   contents: write
