@@ -19,7 +19,7 @@ import (
 	"github.com/nuxencs/seasonpackarr/internal/daemontest"
 	"github.com/nuxencs/seasonpackarr/internal/domain"
 
-	"github.com/Masterminds/semver"
+	"github.com/Masterminds/semver/v3"
 	"github.com/autobrr/go-qbittorrent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
