@@ -31,7 +31,7 @@ Run the checks for the code you changed:
 
 `test/harness/run.sh list [all]` and `test/harness/run.sh list e2e` print the entries. The harness needs only Docker. If Docker or an external service is not available, say in the pull request which checks did not run.
 
-CI runs `go test -v ./...`, the release builds, the Docker builds, and CodeQL on each pull request. `.github/workflows/integration.yml` runs the integration and end-to-end entries when the paths that they test change. Those jobs are not required checks. [TESTING.md](TESTING.md#harness) lists the paths.
+CI runs `go test -v ./...`, the release builds, the Docker builds, CodeQL, and `govulncheck ./...` on each pull request. govulncheck also runs once a day, because most advisories come out after a dependency lands. `.github/workflows/integration.yml` runs the integration and end-to-end entries when the paths that they test change. Those jobs are not required checks. [TESTING.md](TESTING.md#harness) lists the paths.
 
 ## Smoke checks with the CLI
 

@@ -11,7 +11,7 @@ updates:
         patterns:
           - "*"
 
-  # Covers Dockerfile and ci.Dockerfile. Keep GO_VERSION in the workflows in step with the golang tag.
+  # Covers Dockerfile and ci.Dockerfile. Keep the go directive in go.mod in step with the golang tag. The workflows read it.
   - package-ecosystem: docker
     directory: /
     schedule:
