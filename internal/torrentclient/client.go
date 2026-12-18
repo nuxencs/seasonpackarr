@@ -184,6 +184,18 @@ type TorrentClient interface {
 	Import(ctx context.Context, req ImportRequest) (ImportReport, error)
 }
 
+// VersionedTorrentClient is an optional interface for adapters that track
+// inventory changes incrementally (for example qBittorrent sync/maindata).
+// When the adapter's scoped torrent list has not changed since sinceVersion,
+// GetTorrentsSince returns changed=false with the current non-zero version, so
+// callers can reuse their indexed inventory without rebuilding it. A caller
+// with no prior version passes 0. Adapters that do not currently have an
+// incremental version (for example after falling back to a full read) return
+// version=0, changed=true.
+type VersionedTorrentClient interface {
+	GetTorrentsSince(ctx context.Context, sinceVersion uint64) (torrents []Torrent, version uint64, changed bool, err error)
+}
+
 func fileResultsWithError(hashes []string, err error) []FileResult {
 	results := make([]FileResult, len(hashes))
 	for index, hash := range hashes {
@@ -192,12 +204,23 @@ func fileResultsWithError(hashes []string, err error) []FileResult {
 	return results
 }
 
-// pollUntil invokes cond every interval until it reports done, cond returns an
-// error, or timeout elapses. It is shared by the client adapters to wait for a
-// torrent to appear or for a (re)check to settle.
+// pollUntil invokes cond with an exponential backoff starting at
+// min(interval, 25ms) up to interval until cond reports done, cond returns an
+// error, or ctx ends. Short test intervals stay fixed at interval. It is shared
+// by the client adapters to wait for a torrent to appear or for a (re)check to
+// settle.
 func pollUntil(ctx context.Context, interval time.Duration, cond func() (bool, error)) error {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	const initialPollInterval = 25 * time.Millisecond
+	wait := min(interval, initialPollInterval)
+	if wait <= 0 {
+		wait = interval
+	}
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 
 	for {
 		done, err := cond()
@@ -208,10 +231,19 @@ func pollUntil(ctx context.Context, interval time.Duration, cond func() (bool, e
 			return nil
 		}
 
+		if timer == nil {
+			timer = time.NewTimer(wait)
+		} else {
+			timer.Reset(wait)
+		}
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-ticker.C:
+		case <-timer.C:
+		}
+		if wait < interval {
+			wait = min(wait*2, interval)
 		}
 	}
 }

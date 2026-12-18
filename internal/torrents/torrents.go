@@ -6,12 +6,14 @@ package torrents
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
 	"iter"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/autobrr/go-torrent/bencode"
 	"github.com/autobrr/go-torrent/metainfo"
 )
 
@@ -41,30 +43,108 @@ type Info struct {
 	episodes []Episode
 }
 
-// ParseInfo parses the torrent metadata. It rejects a torrent whose name or
-// file paths can leave the pack folder, because both become hardlink targets
-// below the import root.
-func ParseInfo(torrent []byte) (Info, error) {
-	metaInfo, err := metainfo.Load(bytes.NewReader(torrent))
-	if err != nil {
-		return Info{}, err
+// bencodeSlice captures a raw bencode value as a zero-copy subslice of the
+// input passed to bencode.Unmarshal.
+type bencodeSlice []byte
+
+func (s *bencodeSlice) UnmarshalBencode(raw []byte) error {
+	*s = raw
+	return nil
+}
+
+// bencodeNonEmptyBytes validates that a bencode field (specifically "pieces")
+// is a bencode byte string and records whether it is non-empty, without
+// allocating or copying the piece-hash payload.
+type bencodeNonEmptyBytes bool
+
+func (p *bencodeNonEmptyBytes) UnmarshalBencode(raw []byte) error {
+	colon := bytes.IndexByte(raw, ':')
+	if colon <= 0 {
+		return errors.New("bencode: invalid byte string")
+	}
+	for _, c := range raw[:colon] {
+		if c < '0' || c > '9' {
+			return errors.New("bencode: invalid byte string length")
+		}
+	}
+	*p = len(raw) > colon+1
+	return nil
+}
+
+type rawMetaInfo struct {
+	InfoBytes bencodeSlice `bencode:"info,omitempty"`
+}
+
+type rawTorrentInfo struct {
+	PieceLength int64                `bencode:"piece length"`
+	Pieces      bencodeNonEmptyBytes `bencode:"pieces,omitempty"`
+	Name        string               `bencode:"name"`
+	NameUtf8    string               `bencode:"name.utf-8,omitempty"`
+	Length      int64                `bencode:"length,omitempty"`
+	Files       []metainfo.FileInfo  `bencode:"files,omitempty"`
+	MetaVersion int64                `bencode:"meta version,omitempty"`
+	FileTree    metainfo.FileTree    `bencode:"file tree,omitempty"`
+}
+
+func (r *rawTorrentInfo) hasV2() bool {
+	return r.MetaVersion == 2
+}
+
+func (r *rawTorrentInfo) hasV1() bool {
+	return r.MetaVersion == 0 || r.MetaVersion == 1 ||
+		r.Files != nil || r.Length != 0 || bool(r.Pieces)
+}
+
+func (r *rawTorrentInfo) metainfo() metainfo.Info {
+	return metainfo.Info{
+		PieceLength: r.PieceLength,
+		Name:        r.Name,
+		NameUtf8:    r.NameUtf8,
+		Length:      r.Length,
+		Files:       r.Files,
+		MetaVersion: r.MetaVersion,
+		FileTree:    r.FileTree,
+	}
+}
+
+// decodeRawTorrent decodes the raw info dictionary subslice and its metadata
+// in one pass without copying torrent bytes or the piece-hash table. Trailing
+// ASCII whitespace and NUL bytes are tolerated, matching metainfo.Load.
+func decodeRawTorrent(torrent []byte) ([]byte, rawTorrentInfo, error) {
+	var mi rawMetaInfo
+	if err := bencode.Unmarshal(torrent, &mi); err != nil {
+		var trailing bencode.ErrUnusedTrailingBytes
+		if !errors.As(err, &trailing) {
+			return nil, rawTorrentInfo{}, err
+		}
+		for _, b := range torrent[len(torrent)-trailing.NumUnusedBytes:] {
+			switch b {
+			case ' ', '\t', '\r', '\n', 0:
+			default:
+				return nil, rawTorrentInfo{}, fmt.Errorf("error after decoding metainfo: %w", err)
+			}
+		}
 	}
 
-	raw, err := metaInfo.UnmarshalInfo()
-	if err != nil {
-		return Info{}, err
+	var raw rawTorrentInfo
+	if err := bencode.Unmarshal(mi.InfoBytes, &raw); err != nil {
+		return nil, rawTorrentInfo{}, err
 	}
+	return mi.InfoBytes, raw, nil
+}
 
-	name := raw.BestName()
+func buildInfo(raw *rawTorrentInfo) (Info, error) {
+	mi := raw.metainfo()
+	name := mi.BestName()
 	if name == "." || !filepath.IsLocal(name) || filepath.Base(name) != name {
 		return Info{}, fmt.Errorf("torrent name %q is not a single folder or file name", name)
 	}
 
-	rawFiles := raw.UpvertedFiles()
-	info := Info{name: name, dir: raw.IsDir(), files: make([]File, 0, len(rawFiles))}
+	rawFiles := mi.UpvertedFiles()
+	info := Info{name: name, dir: mi.IsDir(), files: make([]File, 0, len(rawFiles))}
 	for _, file := range rawFiles {
 		// The one file of a single-file torrent has the name as its path, which passed the check above.
-		path := file.DisplayPath(&raw)
+		path := file.DisplayPath(&mi)
 		if !filepath.IsLocal(filepath.FromSlash(path)) {
 			return Info{}, fmt.Errorf("torrent file path %q leaves the pack folder", path)
 		}
@@ -80,6 +160,42 @@ func ParseInfo(torrent []byte) (Info, error) {
 	}
 
 	return info, nil
+}
+
+func buildHashes(infoBytes []byte, raw *rawTorrentInfo) Hashes {
+	hashes := Hashes{
+		Legacy: metainfo.HashBytes(infoBytes).HexString(),
+		HasV1:  raw.hasV1(),
+	}
+	if raw.hasV2() {
+		hashes.V2 = metainfo.HashV2Bytes(infoBytes).HexString()
+	}
+	return hashes
+}
+
+// Parse parses both the validated torrent metadata and its info hashes in a
+// single pass without copying the piece-hash table.
+func Parse(torrent []byte) (Info, Hashes, error) {
+	infoBytes, raw, err := decodeRawTorrent(torrent)
+	if err != nil {
+		return Info{}, Hashes{}, err
+	}
+	info, err := buildInfo(&raw)
+	if err != nil {
+		return Info{}, Hashes{}, err
+	}
+	return info, buildHashes(infoBytes, &raw), nil
+}
+
+// ParseInfo parses the torrent metadata. It rejects a torrent whose name or
+// file paths can leave the pack folder, because both become hardlink targets
+// below the import root.
+func ParseInfo(torrent []byte) (Info, error) {
+	_, raw, err := decodeRawTorrent(torrent)
+	if err != nil {
+		return Info{}, err
+	}
+	return buildInfo(&raw)
 }
 
 // Name returns the torrent name: the name of the pack folder of a directory
@@ -151,24 +267,9 @@ type Hashes struct {
 // Legacy is the SHA-1 identifier used by v1 torrents and Transmission's
 // hashString. V2 is the BEP 52 SHA-256 identity when the torrent has v2 data.
 func InfoHashes(torrent []byte) (Hashes, error) {
-	metaInfo, err := metainfo.Load(bytes.NewReader(torrent))
+	infoBytes, raw, err := decodeRawTorrent(torrent)
 	if err != nil {
 		return Hashes{}, err
 	}
-
-	info, err := metaInfo.UnmarshalInfo()
-	if err != nil {
-		return Hashes{}, err
-	}
-
-	hashes := Hashes{
-		Legacy: metaInfo.HashInfoBytes().HexString(),
-		HasV1:  info.HasV1(),
-	}
-	if info.HasV2() {
-		v2Hash := metainfo.HashV2Bytes(metaInfo.InfoBytes)
-		hashes.V2 = v2Hash.HexString()
-	}
-
-	return hashes, nil
+	return buildHashes(infoBytes, &raw), nil
 }

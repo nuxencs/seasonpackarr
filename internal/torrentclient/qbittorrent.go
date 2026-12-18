@@ -38,16 +38,16 @@ const (
 // qbitAPI is the subset of *qbittorrent.Client the adapter uses. It exists so
 // the import machinery can be unit-tested against a fake without a live client.
 type qbitAPI interface {
-	GetTorrents(o qbittorrent.TorrentFilterOptions) ([]qbittorrent.Torrent, error)
-	GetFilesInformation(hash string) (*qbittorrent.TorrentFiles, error)
-	AddTorrentFromMemory(buf []byte, options map[string]string) (*qbittorrent.TorrentAddResponse, error)
-	GetCategories() (map[string]qbittorrent.Category, error)
-	GetDefaultSavePath() (string, error)
-	GetAppPreferences() (qbittorrent.AppPreferences, error)
-	Recheck(hashes []string) error
-	Stop(hashes []string) error
-	Resume(hashes []string) error
-	RequiresMinVersion(minVersion *semver.Version) (bool, error)
+	GetTorrentsCtx(ctx context.Context, o qbittorrent.TorrentFilterOptions) ([]qbittorrent.Torrent, error)
+	GetFilesInformationCtx(ctx context.Context, hash string) (*qbittorrent.TorrentFiles, error)
+	AddTorrentFromMemoryCtx(ctx context.Context, buf []byte, options map[string]string) (*qbittorrent.TorrentAddResponse, error)
+	GetCategoriesCtx(ctx context.Context) (map[string]qbittorrent.Category, error)
+	GetDefaultSavePathCtx(ctx context.Context) (string, error)
+	GetAppPreferencesCtx(ctx context.Context) (qbittorrent.AppPreferences, error)
+	RecheckCtx(ctx context.Context, hashes []string) error
+	StopCtx(ctx context.Context, hashes []string) error
+	ResumeCtx(ctx context.Context, hashes []string) error
+	RequiresMinVersionCtx(ctx context.Context, minVersion *semver.Version) (bool, error)
 }
 
 // qbitTagFilterVersion is the WebAPI version of qBittorrent 4.4.0. Older
@@ -73,6 +73,7 @@ var (
 
 type qbitClient struct {
 	c      qbitAPI
+	sync   *qbitSync
 	policy domain.ImportPolicy
 	// scope limits GetTorrents only. The lookup of the added torrent ignores it.
 	scope domain.InventoryScope
@@ -103,20 +104,38 @@ func newQbitClient(ctx context.Context, client *domain.Client) (*qbitClient, err
 	})
 	api := safeQbitAPI{api: c, redact: qbitAddressRedactor(host)}
 
-	if err := c.Login(); err != nil {
+	if err := c.LoginCtx(ctx); err != nil {
 		return nil, errtrace.WithStack(fmt.Errorf("failed to login to qbittorrent: %w", api.safe(err)))
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
+	var syncState *qbitSync
+	if canUseQbitSync(client, address) {
+		syncState = newQbitSync(c, api.safe)
+	}
+
 	return &qbitClient{
 		c:            api,
+		sync:         syncState,
 		policy:       client.Import,
 		scope:        client.Inventory,
 		findTimeout:  15 * time.Second,
 		pollInterval: 250 * time.Millisecond,
 	}, nil
+}
+
+// canUseQbitSync reports whether the client configuration is likely to own its
+// own qBittorrent WebUI sync session. A credential-less URL with a non-empty
+// path (such as a qui proxy key path "/proxy/<key>") shares the proxy's
+// upstream session with the proxy's own poller, so sync/maindata cannot stay
+// incremental and would bypass the proxy's cached torrents/info endpoint.
+func canUseQbitSync(client *domain.Client, address *url.URL) bool {
+	if client.Username != "" || client.Password != "" || client.APIKey != "" {
+		return true
+	}
+	return strings.Trim(address.Path, "/") == ""
 }
 
 // qbitAddressRedactor returns a function that hides what follows the host in
@@ -167,53 +186,312 @@ func (s safeQbitAPI) safe(err error) error {
 	return err
 }
 
-func (s safeQbitAPI) GetTorrents(o qbittorrent.TorrentFilterOptions) ([]qbittorrent.Torrent, error) {
-	torrents, err := s.api.GetTorrents(o)
+func (s safeQbitAPI) GetTorrentsCtx(ctx context.Context, o qbittorrent.TorrentFilterOptions) ([]qbittorrent.Torrent, error) {
+	torrents, err := s.api.GetTorrentsCtx(ctx, o)
 	return torrents, s.safe(err)
 }
 
-func (s safeQbitAPI) GetFilesInformation(hash string) (*qbittorrent.TorrentFiles, error) {
-	files, err := s.api.GetFilesInformation(hash)
+func (s safeQbitAPI) GetFilesInformationCtx(ctx context.Context, hash string) (*qbittorrent.TorrentFiles, error) {
+	files, err := s.api.GetFilesInformationCtx(ctx, hash)
 	return files, s.safe(err)
 }
 
-func (s safeQbitAPI) AddTorrentFromMemory(buf []byte, options map[string]string) (*qbittorrent.TorrentAddResponse, error) {
-	response, err := s.api.AddTorrentFromMemory(buf, options)
+func (s safeQbitAPI) AddTorrentFromMemoryCtx(ctx context.Context, buf []byte, options map[string]string) (*qbittorrent.TorrentAddResponse, error) {
+	response, err := s.api.AddTorrentFromMemoryCtx(ctx, buf, options)
 	return response, s.safe(err)
 }
 
-func (s safeQbitAPI) GetCategories() (map[string]qbittorrent.Category, error) {
-	categories, err := s.api.GetCategories()
+func (s safeQbitAPI) GetCategoriesCtx(ctx context.Context) (map[string]qbittorrent.Category, error) {
+	categories, err := s.api.GetCategoriesCtx(ctx)
 	return categories, s.safe(err)
 }
 
-func (s safeQbitAPI) GetDefaultSavePath() (string, error) {
-	path, err := s.api.GetDefaultSavePath()
+func (s safeQbitAPI) GetDefaultSavePathCtx(ctx context.Context) (string, error) {
+	path, err := s.api.GetDefaultSavePathCtx(ctx)
 	return path, s.safe(err)
 }
 
-func (s safeQbitAPI) GetAppPreferences() (qbittorrent.AppPreferences, error) {
-	preferences, err := s.api.GetAppPreferences()
+func (s safeQbitAPI) GetAppPreferencesCtx(ctx context.Context) (qbittorrent.AppPreferences, error) {
+	preferences, err := s.api.GetAppPreferencesCtx(ctx)
 	return preferences, s.safe(err)
 }
 
-func (s safeQbitAPI) Recheck(hashes []string) error { return s.safe(s.api.Recheck(hashes)) }
+func (s safeQbitAPI) RecheckCtx(ctx context.Context, hashes []string) error {
+	return s.safe(s.api.RecheckCtx(ctx, hashes))
+}
 
-func (s safeQbitAPI) Stop(hashes []string) error { return s.safe(s.api.Stop(hashes)) }
+func (s safeQbitAPI) StopCtx(ctx context.Context, hashes []string) error {
+	return s.safe(s.api.StopCtx(ctx, hashes))
+}
 
-func (s safeQbitAPI) Resume(hashes []string) error { return s.safe(s.api.Resume(hashes)) }
+func (s safeQbitAPI) ResumeCtx(ctx context.Context, hashes []string) error {
+	return s.safe(s.api.ResumeCtx(ctx, hashes))
+}
 
-func (s safeQbitAPI) RequiresMinVersion(minVersion *semver.Version) (bool, error) {
-	ok, err := s.api.RequiresMinVersion(minVersion)
+func (s safeQbitAPI) RequiresMinVersionCtx(ctx context.Context, minVersion *semver.Version) (bool, error) {
+	ok, err := s.api.RequiresMinVersionCtx(ctx, minVersion)
 	return ok, s.safe(err)
 }
 
-// GetTorrents reads the inventory. qBittorrent filters the includes, and the
-// adapter drops the excludes after the read, because torrents/info has no
-// exclude filter. torrents/info takes one category and one tag, and both
-// together must match, so each include value is one read. The reads run in
-// parallel and merge by hash in a fixed order.
+// qbitTorrentMeta holds the torrent fields that affect inventory membership or
+// release matching. Changes to dynamic transfer fields (speeds, progress, ratio)
+// leave this value unchanged and avoid rebuilding the scoped inventory.
+type qbitTorrentMeta struct {
+	name     string
+	category string
+	tags     string
+}
+
+// qbitSync tracks qBittorrent torrents incrementally via sync/maindata so each
+// inventory refresh after the first fetches only deltas. If the server does not
+// support sync/maindata or shares its upstream sync session with another poller,
+// qbitSync disables itself and qbitClient falls back to torrents/info.
+type qbitSync struct {
+	mu       sync.Mutex
+	sm       *qbittorrent.SyncManager
+	redact   func(error) error
+	disabled bool
+
+	// cbMu guards state written by SyncManager callbacks, which execute inside
+	// SyncManager's singleflight goroutine and can outlive a canceled caller ctx.
+	cbMu                   sync.Mutex
+	initialized            bool
+	resetPending           bool
+	leftOut                bool
+	sawFull                bool
+	consecutiveFullUpdates int
+	sharedSession          bool
+	pendingFull            bool
+	pendingDirty           bool
+	prevMeta               map[string]qbitTorrentMeta
+
+	cachedTorrents []Torrent
+	cachedVersion  uint64
+	cachedSubcats  bool
+	hasCached      bool
+}
+
+func newQbitSync(client *qbittorrent.Client, redact func(error) error) *qbitSync {
+	s := &qbitSync{redact: redact}
+	opts := qbittorrent.SyncOptions{
+		AutoSync:    false,
+		DynamicSync: false,
+		BeforeFullUpdate: func(_ context.Context, update *qbittorrent.MainData) error {
+			s.cbMu.Lock()
+			defer s.cbMu.Unlock()
+			s.pendingFull = true
+			s.sawFull = true
+			if s.resetPending {
+				s.resetPending = false
+				return nil
+			}
+			// A fresh dedicated qBittorrent session returns rid=1 on rid=0 and
+			// after a server restart. A higher rid on a full update means
+			// another poller is sharing the upstream sync session. Two
+			// consecutive full updates after initialization (with no delta in
+			// between) mean the endpoint does not preserve sync state across
+			// requests, so fall back to torrents/info.
+			if (!s.initialized && update.Rid > 1) || (s.initialized && update.Rid != 1) {
+				s.sharedSession = true
+				return nil
+			}
+			if s.initialized {
+				s.consecutiveFullUpdates++
+				if s.consecutiveFullUpdates >= 2 {
+					s.sharedSession = true
+				}
+			}
+			return nil
+		},
+		OnSyncUpdate: func(u qbittorrent.SyncUpdate) {
+			s.cbMu.Lock()
+			defer s.cbMu.Unlock()
+			if s.pendingFull {
+				s.rebuildMetaLocked(u.Snapshot)
+				s.pendingFull = false
+				s.pendingDirty = true
+				return
+			}
+			if len(u.Changes.TorrentsRemoved) > 0 {
+				for _, hash := range u.Changes.TorrentsRemoved {
+					delete(s.prevMeta, hash)
+				}
+				s.pendingDirty = true
+			}
+			for _, hash := range u.Changes.Torrents {
+				t, ok := u.Snapshot.Torrent(hash)
+				if !ok {
+					continue
+				}
+				meta := qbitTorrentMeta{name: t.Name, category: t.Category, tags: t.Tags}
+				if old, existed := s.prevMeta[hash]; !existed || old != meta {
+					s.prevMeta[hash] = meta
+					s.pendingDirty = true
+				}
+			}
+		},
+		OnTorrentsLeftOut: func(_ []string) {
+			s.cbMu.Lock()
+			s.resetPending = true
+			s.leftOut = true
+			s.cbMu.Unlock()
+		},
+	}
+	s.sm = client.NewSyncManager(opts)
+	return s
+}
+
+func (s *qbitSync) rebuildMetaLocked(snap *qbittorrent.SyncSnapshot) {
+	if snap == nil {
+		s.prevMeta = nil
+		return
+	}
+	torrents := snap.Torrents()
+	meta := make(map[string]qbitTorrentMeta, len(torrents))
+	for _, t := range torrents {
+		meta[t.Hash] = qbitTorrentMeta{name: t.Name, category: t.Category, tags: t.Tags}
+	}
+	s.prevMeta = meta
+}
+
+func (s *qbitSync) disableLocked() {
+	s.disabled = true
+	s.sm = nil
+	s.cachedTorrents = nil
+	s.cachedVersion = 0
+	s.hasCached = false
+	s.cbMu.Lock()
+	s.prevMeta = nil
+	s.cbMu.Unlock()
+}
+
+// sync refreshes the SyncManager and returns the scoped torrents. usedSync is
+// false when sync/maindata is disabled or unsupported so the caller falls back
+// to torrents/info.
+func (s *qbitSync) sync(ctx context.Context, q *qbitClient, sinceVersion uint64) (torrents []Torrent, version uint64, changed, usedSync bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.disabled || s.sm == nil {
+		return nil, 0, false, false, nil
+	}
+
+	for attempt := range 2 {
+		if syncErr := s.sm.Sync(ctx); syncErr != nil {
+			if isQbitSyncUnsupported(syncErr) {
+				s.disableLocked()
+				return nil, 0, false, false, nil
+			}
+			// SyncManager resets rid to 0 on sync error, so the next successful
+			// sync asks for a full update whose rid continues from the server count.
+			s.cbMu.Lock()
+			s.resetPending = true
+			s.leftOut = false
+			s.cbMu.Unlock()
+			return nil, 0, false, true, errtrace.WithStack(fmt.Errorf("failed to get torrents: %w", s.redact(syncErr)))
+		}
+		s.cbMu.Lock()
+		leftOut := s.leftOut
+		s.leftOut = false
+		s.cbMu.Unlock()
+		if !leftOut || attempt == 1 {
+			break
+		}
+	}
+
+	snap := s.sm.SnapshotUnchecked()
+	s.cbMu.Lock()
+	if s.initialized && !s.sawFull {
+		s.consecutiveFullUpdates = 0
+	}
+	s.sawFull = false
+	s.initialized = true
+	shared := s.sharedSession
+	dirty := s.pendingDirty || s.pendingFull
+	if s.pendingFull {
+		s.rebuildMetaLocked(snap)
+		s.pendingFull = false
+	}
+	s.pendingDirty = false
+	s.cbMu.Unlock()
+
+	includeSubcats := false
+	if len(q.scope.IncludeCategories) > 0 {
+		includeSubcats, err = q.subcategoriesEnabled(ctx)
+		if err != nil {
+			return nil, 0, false, true, err
+		}
+	}
+
+	if shared {
+		// Use the full snapshot we already fetched for this call, then release
+		// SyncManager so subsequent reads use torrents/info directly.
+		filtered := q.filterSyncSnapshot(snap, includeSubcats)
+		s.disableLocked()
+		return filtered, 0, true, true, nil
+	}
+
+	if !s.hasCached || dirty || includeSubcats != s.cachedSubcats {
+		next := q.filterSyncSnapshot(snap, includeSubcats)
+		if !s.hasCached || !slices.Equal(s.cachedTorrents, next) {
+			s.cachedTorrents = next
+			s.cachedVersion++
+		}
+		s.cachedSubcats = includeSubcats
+		s.hasCached = true
+	}
+
+	if sinceVersion != 0 && sinceVersion == s.cachedVersion {
+		return nil, s.cachedVersion, false, true, nil
+	}
+	return s.cachedTorrents, s.cachedVersion, true, true, nil
+}
+
+// isQbitSyncUnsupported reports whether a sync/maindata error indicates that
+// the endpoint does not exist or is not implemented on the server/proxy.
+func isQbitSyncUnsupported(err error) bool {
+	if errors.Is(err, qbittorrent.ErrUnexpectedStatus) {
+		msg := err.Error()
+		return strings.Contains(msg, "status code: 404") || strings.Contains(msg, "status code: 405")
+	}
+	return strings.Contains(err.Error(), "status: 501")
+}
+
+// GetTorrents reads the inventory. On direct qBittorrent endpoints it uses
+// incremental sync/maindata deltas and falls back to torrents/info when sync
+// is unavailable or shares an upstream session.
 func (q *qbitClient) GetTorrents(ctx context.Context) ([]Torrent, error) {
+	if q.sync != nil {
+		torrents, _, _, usedSync, err := q.sync.sync(ctx, q, 0)
+		if usedSync {
+			if err != nil {
+				return nil, err
+			}
+			return slices.Clone(torrents), nil
+		}
+	}
+	return q.getTorrentsInfo(ctx)
+}
+
+// GetTorrentsSince implements VersionedTorrentClient so inventory.Store can
+// skip rebuilding its season map when an incremental sync reports no change to
+// the scoped torrent set.
+func (q *qbitClient) GetTorrentsSince(ctx context.Context, sinceVersion uint64) ([]Torrent, uint64, bool, error) {
+	if q.sync != nil {
+		torrents, version, changed, usedSync, err := q.sync.sync(ctx, q, sinceVersion)
+		if usedSync {
+			return torrents, version, changed, err
+		}
+	}
+	torrents, err := q.getTorrentsInfo(ctx)
+	return torrents, 0, true, err
+}
+
+// getTorrentsInfo reads the inventory via torrents/info. qBittorrent filters
+// the includes, and the adapter drops the excludes after the read, because
+// torrents/info has no exclude filter. torrents/info takes one category and
+// one tag, and both together must match, so each include value is one read.
+// The reads run in parallel and merge by hash in a fixed order.
+func (q *qbitClient) getTorrentsInfo(ctx context.Context) ([]Torrent, error) {
 	if !q.scope.IsSet() {
 		return q.readInventory(ctx, []qbittorrent.TorrentFilterOptions{{}})
 	}
@@ -227,7 +505,7 @@ func (q *qbitClient) GetTorrents(ctx context.Context) ([]Torrent, error) {
 		filters = append(filters, qbittorrent.TorrentFilterOptions{})
 	case len(q.scope.IncludeTags) == 0:
 		// Include categories only: the category reads are complete.
-	case q.supportsTagFilter():
+	case q.supportsTagFilter(ctx):
 		for _, tag := range q.scope.IncludeTags {
 			filters = append(filters, qbittorrent.TorrentFilterOptions{Tag: tag})
 		}
@@ -238,10 +516,71 @@ func (q *qbitClient) GetTorrents(ctx context.Context) ([]Torrent, error) {
 	return q.readInventory(ctx, filters)
 }
 
+func (q *qbitClient) filterSyncSnapshot(snap *qbittorrent.SyncSnapshot, includeSubcats bool) []Torrent {
+	if snap == nil || snap.Len() == 0 {
+		return nil
+	}
+	all := snap.Torrents()
+	torrents := make([]Torrent, 0, len(all))
+	for _, t := range all {
+		if !q.scopeMatches(t, includeSubcats) {
+			continue
+		}
+		torrents = append(torrents, Torrent{Hash: t.Hash, Name: t.Name})
+	}
+	return torrents
+}
+
+func (q *qbitClient) scopeMatches(t *qbittorrent.Torrent, includeSubcats bool) bool {
+	if !q.scope.IsSet() {
+		return true
+	}
+	if q.scope.ExcludesCategory(t.Category) || qbitHasTag(t.Tags, q.scope.ExcludesTag) {
+		return false
+	}
+	if !q.scope.HasIncludes() {
+		return true
+	}
+	if qbitCategoryIncluded(q.scope.IncludeCategories, t.Category, includeSubcats) {
+		return true
+	}
+	return len(q.scope.IncludeTags) > 0 && qbitHasTag(t.Tags, q.scope.IncludesTag)
+}
+
+func qbitCategoryIncluded(includes []string, category string, includeSubcats bool) bool {
+	for _, inc := range includes {
+		if category == inc {
+			return true
+		}
+		if includeSubcats && len(category) > len(inc) && category[len(inc)] == '/' && strings.HasPrefix(category, inc) {
+			return true
+		}
+	}
+	return false
+}
+
+// subcategoriesEnabled reports whether qBittorrent includes subcategories when
+// selecting an include category. WebAPI 2.15+ (qBittorrent 5.2+) always enables
+// subcategories; older versions follow app/preferences use_subcategories.
+func (q *qbitClient) subcategoriesEnabled(ctx context.Context) (bool, error) {
+	always, err := q.c.RequiresMinVersionCtx(ctx, qbitAlwaysSubcategoriesVersion)
+	if err != nil && !errors.Is(err, qbittorrent.ErrUnsupportedVersion) {
+		return false, errtrace.WithStack(fmt.Errorf("failed to get torrents: %w", err))
+	}
+	if always {
+		return true, nil
+	}
+	prefs, err := q.c.GetAppPreferencesCtx(ctx)
+	if err != nil {
+		return false, errtrace.WithStack(fmt.Errorf("failed to get torrents: %w", err))
+	}
+	return prefs.UseSubcategories, nil
+}
+
 // supportsTagFilter reports whether torrents/info filters by tag. A failed
 // version read also falls back to a local tag filter: the result stays correct, only larger.
-func (q *qbitClient) supportsTagFilter() bool {
-	supported, _ := q.c.RequiresMinVersion(qbitTagFilterVersion)
+func (q *qbitClient) supportsTagFilter(ctx context.Context) bool {
+	supported, _ := q.c.RequiresMinVersionCtx(ctx, qbitTagFilterVersion)
 	return supported
 }
 
@@ -302,7 +641,7 @@ func (q *qbitClient) readFilters(ctx context.Context, filters []qbittorrent.Torr
 				if readCtx.Err() != nil {
 					continue
 				}
-				ts, err := q.c.GetTorrents(filters[index])
+				ts, err := q.c.GetTorrentsCtx(readCtx, filters[index])
 				if err != nil {
 					failOnce.Do(func() {
 						failed = errtrace.WithStack(fmt.Errorf("failed to get torrents: %w", err))
@@ -438,7 +777,7 @@ func (q *qbitClient) readSavePathChunk(ctx context.Context, hashes []string) ([]
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	torrents, err := q.c.GetTorrents(qbittorrent.TorrentFilterOptions{Hashes: hashes})
+	torrents, err := q.c.GetTorrentsCtx(ctx, qbittorrent.TorrentFilterOptions{Hashes: hashes})
 	if err != nil {
 		return nil, errtrace.WithStack(fmt.Errorf("failed to get save paths: %w", err))
 	}
@@ -446,7 +785,7 @@ func (q *qbitClient) readSavePathChunk(ctx context.Context, hashes []string) ([]
 }
 
 func (q *qbitClient) getFiles(ctx context.Context, hash, savePath string) FileResult {
-	torrentFiles, err := q.c.GetFilesInformation(hash)
+	torrentFiles, err := q.c.GetFilesInformationCtx(ctx, hash)
 	if err != nil {
 		return FileResult{Hash: hash, Err: errtrace.WithStack(fmt.Errorf("failed to get files: %w", err))}
 	}
@@ -474,7 +813,7 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 	var preferences qbittorrent.AppPreferences
 	if categoryOnly || contentLayout == "" {
 		var err error
-		preferences, err = q.c.GetAppPreferences()
+		preferences, err = q.c.GetAppPreferencesCtx(ctx)
 		if err != nil {
 			return placement.Destination{}, importErr(ImportStageConfig, errtrace.WithStack(fmt.Errorf("could not read qbittorrent preferences: %w", err)))
 		}
@@ -490,7 +829,7 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 	if q.policy.SavePath != "" {
 		actualPath = q.policy.SavePath
 	} else {
-		categories, err := q.c.GetCategories()
+		categories, err := q.c.GetCategoriesCtx(ctx)
 		if err != nil {
 			return placement.Destination{}, importErr(ImportStageConfig, errtrace.WithStack(fmt.Errorf("could not read qbittorrent categories: %w", err)))
 		}
@@ -505,7 +844,7 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 
 		useCategoryPath := !categoryOnly || preferences.AutoTmmEnabled || preferences.UseCategoryPathsInManualMode
 		if !useCategoryPath {
-			defaultSavePath, err := q.c.GetDefaultSavePath()
+			defaultSavePath, err := q.c.GetDefaultSavePathCtx(ctx)
 			if err != nil {
 				return placement.Destination{}, importErr(ImportStageConfig, errtrace.WithStack(fmt.Errorf("could not read qbittorrent default save path: %w", err)))
 			}
@@ -519,7 +858,7 @@ func (q *qbitClient) ImportDestination(ctx context.Context) (placement.Destinati
 			var err error
 			rules := categoryPathRules{followParent: true}
 			if categoryOnly {
-				if rules, err = q.qbitCategoryPathRules(q.policy.Category, categories, preferences); err != nil {
+				if rules, err = q.qbitCategoryPathRules(ctx, q.policy.Category, categories, preferences); err != nil {
 					return placement.Destination{}, err
 				}
 			}
@@ -564,7 +903,7 @@ type categoryPathRules struct {
 
 // qbitCategoryPathRules returns the rules of Session::categorySavePath of the
 // connected qBittorrent, so the hardlinks go where qBittorrent looks.
-func (q *qbitClient) qbitCategoryPathRules(categoryName string, categories map[string]qbittorrent.Category, preferences qbittorrent.AppPreferences) (categoryPathRules, error) {
+func (q *qbitClient) qbitCategoryPathRules(ctx context.Context, categoryName string, categories map[string]qbittorrent.Category, preferences qbittorrent.AppPreferences) (categoryPathRules, error) {
 	rules := categoryPathRules{validPath: true}
 	// The add sends the name without this white space, so qBittorrent would
 	// use the folder of another category.
@@ -578,12 +917,12 @@ func (q *qbitClient) qbitCategoryPathRules(categoryName string, categories map[s
 	// The parent walk changes the path only below an ancestor with its own
 	// save path, so only then does the version need a read.
 	if hasAncestorSavePath(categoryName, categories) {
-		if rules.followParent, err = q.followsParentCategory(preferences); err != nil {
+		if rules.followParent, err = q.followsParentCategory(ctx, preferences); err != nil {
 			return rules, err
 		}
 	}
 	if implicit := qbitInvalidPathChars.ReplaceAllString(categoryName, " "); strings.TrimRightFunc(implicit, unicode.IsSpace) != implicit {
-		keepsSpace, err := q.webAPIAtLeast(qbitKeepsPathSpaceVersion)
+		keepsSpace, err := q.webAPIAtLeast(ctx, qbitKeepsPathSpaceVersion)
 		if err != nil {
 			return rules, err
 		}
@@ -612,7 +951,7 @@ func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName s
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		path, err := q.c.GetDefaultSavePath()
+		path, err := q.c.GetDefaultSavePathCtx(ctx)
 		if err != nil {
 			return "", importErr(ImportStageConfig, errtrace.WithStack(fmt.Errorf("could not read qbittorrent default save path: %w", err)))
 		}
@@ -679,21 +1018,21 @@ func (q *qbitClient) resolveCategorySavePath(ctx context.Context, categoryName s
 
 // followsParentCategory reports whether qBittorrent builds the implicit path of
 // a subcategory below the path of its parent category.
-func (q *qbitClient) followsParentCategory(preferences qbittorrent.AppPreferences) (bool, error) {
-	always, err := q.webAPIAtLeast(qbitAlwaysSubcategoriesVersion)
+func (q *qbitClient) followsParentCategory(ctx context.Context, preferences qbittorrent.AppPreferences) (bool, error) {
+	always, err := q.webAPIAtLeast(ctx, qbitAlwaysSubcategoriesVersion)
 	if err != nil || always {
 		return always, err
 	}
 	if !preferences.UseSubcategories {
 		return false, nil
 	}
-	return q.webAPIAtLeast(qbitParentCategoryPathVersion)
+	return q.webAPIAtLeast(ctx, qbitParentCategoryPathVersion)
 }
 
 // webAPIAtLeast reports whether the WebAPI version is version or newer. The
 // client keeps the version after the first read.
-func (q *qbitClient) webAPIAtLeast(version *semver.Version) (bool, error) {
-	ok, err := q.c.RequiresMinVersion(version)
+func (q *qbitClient) webAPIAtLeast(ctx context.Context, version *semver.Version) (bool, error) {
+	ok, err := q.c.RequiresMinVersionCtx(ctx, version)
 	if err != nil && !errors.Is(err, qbittorrent.ErrUnsupportedVersion) {
 		return false, importErr(ImportStageConfig, errtrace.WithStack(fmt.Errorf("could not read qbittorrent WebAPI version: %w", err)))
 	}
@@ -744,7 +1083,7 @@ func (q *qbitClient) Import(ctx context.Context, req ImportRequest) (ImportRepor
 	report.record(ImportStageConfig, started)
 
 	started = time.Now()
-	if _, err := q.c.AddTorrentFromMemory(req.TorrentBytes, opts); err != nil {
+	if _, err := q.c.AddTorrentFromMemoryCtx(ctx, req.TorrentBytes, opts); err != nil {
 		report.record(ImportStageAdd, started)
 		return report, importErr(ImportStageAdd, fmt.Errorf("failed to add torrent to qbittorrent: %w", err))
 	}
@@ -769,11 +1108,11 @@ func (q *qbitClient) Import(ctx context.Context, req ImportRequest) (ImportRepor
 	// start lets qBittorrent check and start the torrent without a wait here.
 	if added.State == qbittorrent.TorrentStateMissingFiles {
 		started = time.Now()
-		if err := q.c.Recheck([]string{added.Hash}); err != nil {
+		if err := q.c.RecheckCtx(ctx, []string{added.Hash}); err != nil {
 			report.record(ImportStageRecheck, started)
 			return report, importErr(ImportStageRecheck, fmt.Errorf("failed to recheck torrent: %w", err))
 		}
-		if err := q.c.Stop([]string{added.Hash}); err != nil {
+		if err := q.c.StopCtx(ctx, []string{added.Hash}); err != nil {
 			report.record(ImportStageRecheck, started)
 			return report, importErr(ImportStageRecheck, fmt.Errorf("failed to clear recheck stop condition: %w", err))
 		}
@@ -781,7 +1120,7 @@ func (q *qbitClient) Import(ctx context.Context, req ImportRequest) (ImportRepor
 	}
 
 	started = time.Now()
-	if err := q.c.Resume([]string{added.Hash}); err != nil {
+	if err := q.c.ResumeCtx(ctx, []string{added.Hash}); err != nil {
 		report.record(ImportStageResume, started)
 		return report, importErr(ImportStageResume, fmt.Errorf("failed to resume torrent: %w", err))
 	}
@@ -919,7 +1258,7 @@ func (q *qbitClient) lookupTorrent(ctx context.Context, hash string) (qbittorren
 	if err := ctx.Err(); err != nil {
 		return qbittorrent.Torrent{}, false, err
 	}
-	torrents, err := q.c.GetTorrents(qbittorrent.TorrentFilterOptions{Hashes: []string{hash}})
+	torrents, err := q.c.GetTorrentsCtx(ctx, qbittorrent.TorrentFilterOptions{Hashes: []string{hash}})
 	if err != nil {
 		return qbittorrent.Torrent{}, false, err
 	}

@@ -199,7 +199,7 @@ type parsedTorrent struct {
 }
 
 func parseTorrent(data []byte) (parsedTorrent, Outcome) {
-	torrentInfo, err := torrents.ParseInfo(data)
+	torrentInfo, hashes, err := torrents.Parse(data)
 	if err != nil {
 		return parsedTorrent{}, outcomeOfError(domain.StatusParseTorrentInfoError, err)
 	}
@@ -216,11 +216,6 @@ func parseTorrent(data []byte) (parsedTorrent, Outcome) {
 	}
 	if len(eligibleEps) == 0 {
 		return parsedTorrent{}, outcomeOf(domain.StatusFailedMatchToTorrentEps)
-	}
-
-	hashes, err := torrents.InfoHashes(data)
-	if err != nil {
-		return parsedTorrent{}, outcomeOfError(domain.StatusParseTorrentInfoError, err)
 	}
 
 	return parsedTorrent{bytes: data, hashes: hashes, info: torrentInfo, episodes: eligibleEps}, Outcome{Status: domain.StatusSuccessfulMatch}

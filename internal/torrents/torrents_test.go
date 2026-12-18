@@ -248,3 +248,52 @@ func TestEpisodes_RejectsSingleFileTorrent(t *testing.T) {
 	_, err = info.Episodes()
 	assert.ErrorContains(t, err, "not a directory")
 }
+
+func TestParse_MatchesParseInfoAndInfoHashes(t *testing.T) {
+	tests := map[string][]byte{
+		"v1 directory torrent": mustTorrentFromInfo(t, metainfo.Info{
+			Name:   "Show.S01",
+			Pieces: make([]byte, 40),
+			Files:  []metainfo.FileInfo{{Path: []string{"Show.S01E01.mkv"}, Length: 123}},
+		}),
+		"v1 with trailing whitespace and NUL": append(mustTorrentFromInfo(t, metainfo.Info{
+			Name:   "Show.S02",
+			Pieces: make([]byte, 20),
+			Files:  []metainfo.FileInfo{{Path: []string{"Show.S02E01.mkv"}, Length: 456}},
+		}), '\n', 0),
+		"pure v2 torrent": mustTorrentFromInfo(t, metainfo.Info{
+			Name:        "PureV2.S01",
+			MetaVersion: 2,
+		}),
+		"hybrid torrent": mustTorrentFromInfo(t, metainfo.Info{
+			Name:        "Hybrid.S01",
+			MetaVersion: 2,
+			Pieces:      make([]byte, 20),
+			Files:       []metainfo.FileInfo{{Path: []string{"Hybrid.S01E01.mkv"}, Length: 789}},
+		}),
+	}
+	for name, raw := range tests {
+		t.Run(name, func(t *testing.T) {
+			info, hashes, err := Parse(raw)
+			require.NoError(t, err)
+			wantInfo, err := ParseInfo(raw)
+			require.NoError(t, err)
+			wantHashes, err := InfoHashes(raw)
+			require.NoError(t, err)
+			assert.Equal(t, wantInfo, info)
+			assert.Equal(t, wantHashes, hashes)
+		})
+	}
+}
+
+func TestParse_RejectsNonStringPiecesAndTrailingGarbage(t *testing.T) {
+	// Malformed pieces field (integer instead of byte string).
+	badPieces := []byte("d4:infod4:name8:Show.S0112:piece lengthi16384e6:piecesi42eee")
+	_, _, err := Parse(badPieces)
+	assert.Error(t, err)
+
+	// Non-whitespace trailing garbage after valid metainfo.
+	valid := mustTorrentFromInfo(t, metainfo.Info{Name: "Show.S01", Length: 1})
+	_, _, err = Parse(append(valid, 'x'))
+	assert.Error(t, err)
+}

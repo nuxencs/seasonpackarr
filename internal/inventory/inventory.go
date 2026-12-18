@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nuxencs/seasonpackarr/internal/domain"
@@ -24,8 +26,18 @@ import (
 	"github.com/autobrr/rls"
 )
 
-// validity is how long a stored inventory answers reads without a client read.
-const validity = 30 * time.Second
+const (
+	// validity is how long a stored inventory answers reads without a client read.
+	validity = 30 * time.Second
+	// parallelParseThreshold is the minimum number of uncached torrent names
+	// needed before Store.scan fans rls.ParseString across worker goroutines.
+	parallelParseThreshold = 64
+	// maxParseWorkers caps parallel release parsing so large cold builds scale
+	// across cores without saturating heap allocation.
+	maxParseWorkers = 16
+	// parseBatchSize is the number of names each worker claims per atomic step.
+	parseBatchSize = 16
+)
 
 // ErrUnknownClient is the error of a client name that the config snapshot does not have.
 var ErrUnknownClient = errors.New("client is not configured")
@@ -60,9 +72,13 @@ type Store struct {
 	// cleanUps counts the clean-ups. A read that overlaps a clean-up adds no
 	// parsed-name key, because the clean-up can have removed that key as unused.
 	cleanUps uint64
+	// nextConnID assigns a unique non-zero ID to each connected adapter so
+	// versioned incremental reads never compare versions across two adapters.
+	nextConnID uint64
 }
 
 type connection struct {
+	id      uint64
 	config  domain.Client
 	adapter torrentclient.TorrentClient
 }
@@ -93,13 +109,18 @@ func parsedNamesKeyFor(client domain.Client) parsedNamesKey {
 	return parsedNamesKey{endpoint: torrentclient.EndpointOf(client), scope: client.Inventory.Key()}
 }
 
-// parsedNames holds the parsed torrent names of one inventory scope on one
-// endpoint. They survive a discard, because parsing is the costly part of a
-// read. Each read replaces them with the names it saw, so they never keep the
-// names of removed torrents.
+// parsedNames holds the parsed torrent names and last immutable season index
+// of one inventory scope on one endpoint. They survive a discard, because
+// parsing and indexing are the costly parts of a read. Each changed read
+// replaces them with the names it saw, so they never keep the names of removed
+// torrents.
 type parsedNames struct {
-	fuzzy domain.FuzzyMatching
-	names map[string]parsedName
+	fuzzy     domain.FuzzyMatching
+	names     map[string]parsedName
+	torrents  []torrentclient.Torrent
+	seasons   map[release.SeasonKey][]Entry
+	version   uint64
+	adapterID uint64
 }
 
 type parsedName struct {
@@ -126,12 +147,13 @@ func New(connect ConnectFunc, log logger.Logger) *Store {
 
 // Client is a connected client of one config snapshot.
 type Client struct {
-	store    *Store
-	name     string
-	snapshot domain.Config
-	config   domain.Client
-	fuzzy    domain.FuzzyMatching
-	adapter  torrentclient.TorrentClient
+	store     *Store
+	name      string
+	snapshot  domain.Config
+	config    domain.Client
+	fuzzy     domain.FuzzyMatching
+	adapter   torrentclient.TorrentClient
+	adapterID uint64
 }
 
 // Client returns a connected handle for the client name in cfg. It uses the
@@ -152,19 +174,21 @@ func (s *Store) Client(ctx context.Context, name string, cfg domain.Config) (*Cl
 		if err != nil {
 			return nil, fmt.Errorf("failed to create torrent client: %w", err)
 		}
-		cached = connection{config: config.Clone(), adapter: adapter}
 		s.mu.Lock()
+		s.nextConnID++
+		cached = connection{id: s.nextConnID, config: config.Clone(), adapter: adapter}
 		s.connections[name] = cached
 		s.mu.Unlock()
 	}
 
 	return &Client{
-		store:    s,
-		name:     name,
-		snapshot: cfg,
-		config:   cached.config,
-		fuzzy:    cfg.FuzzyMatching,
-		adapter:  cached.adapter,
+		store:     s,
+		name:      name,
+		snapshot:  cfg,
+		config:    cached.config,
+		fuzzy:     cfg.FuzzyMatching,
+		adapter:   cached.adapter,
+		adapterID: cached.id,
 	}, nil
 }
 
@@ -253,47 +277,192 @@ func (sl *slot) validInventory() *Inventory {
 }
 
 func (s *Store) scan(ctx context.Context, c *Client, current *slot) (*Inventory, error) {
+	key := parsedNamesKeyFor(c.config)
 	s.mu.Lock()
 	cleanUps := s.cleanUps
+	var (
+		prevOwn      parsedNames
+		sinceVersion uint64
+	)
+	if own, ok := s.parsed[key]; ok && own.fuzzy == c.fuzzy {
+		prevOwn = own
+		if own.adapterID != 0 && own.adapterID == c.adapterID && own.seasons != nil {
+			sinceVersion = own.version
+		}
+	}
 	s.mu.Unlock()
-	torrents, err := c.adapter.GetTorrents(ctx)
+
+	var (
+		torrents []torrentclient.Torrent
+		version  uint64
+		changed  = true
+		err      error
+	)
+	if versioned, ok := c.adapter.(torrentclient.VersionedTorrentClient); ok {
+		torrents, version, changed, err = versioned.GetTorrentsSince(ctx, sinceVersion)
+	} else {
+		torrents, err = c.adapter.GetTorrents(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
 	// The validity starts at the client answer, not after the parse.
 	expiresAt := time.Now().Add(validity)
 
-	key := parsedNamesKeyFor(c.config)
-	previous := s.previousNames(key, c.fuzzy)
-	names := make(map[string]parsedName, len(torrents))
-	inv := &Inventory{seasons: make(map[release.SeasonKey][]Entry), torrents: len(torrents)}
-	for _, t := range torrents {
-		// Cross-seeds repeat a name in the same scan.
-		parsed, ok := names[t.Name]
-		for _, earlier := range previous {
-			if ok {
-				break
+	// Incremental adapter reported no change since sinceVersion: return a new
+	// Inventory handle sharing the immutable seasons map with zero rebuild work.
+	if !changed && prevOwn.seasons != nil {
+		inv := &Inventory{seasons: prevOwn.seasons, torrents: len(prevOwn.torrents)}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		current.inventory = inv
+		current.expiresAt = expiresAt
+		return inv, nil
+	}
+
+	// Full read returned the exact same torrent list as the last scan for this
+	// key and fuzzy setting: reuse the immutable seasons map and parsed names.
+	if prevOwn.seasons != nil && slices.Equal(torrents, prevOwn.torrents) {
+		inv := &Inventory{seasons: prevOwn.seasons, torrents: len(torrents)}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.parsed[key]; ok || s.cleanUps == cleanUps {
+			updated := prevOwn
+			if version != 0 {
+				updated.version = version
+				updated.adapterID = c.adapterID
+			} else {
+				updated.version = 0
+				updated.adapterID = 0
 			}
-			parsed, ok = earlier[t.Name]
+			s.parsed[key] = updated
 		}
-		if !ok {
-			r := new(rls.ParseString(t.Name))
-			parsed = parsedName{release: r, season: release.SeasonKeyOf(r, c.fuzzy)}
+		current.inventory = inv
+		current.expiresAt = expiresAt
+		return inv, nil
+	}
+
+	previous := s.previousNames(key, c.fuzzy)
+	resolved := make([]parsedName, len(torrents))
+	var (
+		missing      []string
+		missingIndex map[string]int
+		missingPos   []int
+	)
+	for i, t := range torrents {
+		if parsed, ok := lookupParsedName(previous, t.Name); ok {
+			resolved[i] = parsed
+			continue
 		}
+		// Cross-seeds repeat a name in the same scan; deduplicate before parsing
+		// so every copy shares one *rls.Release pointer even when parsed in parallel.
+		if missingIndex == nil {
+			missingIndex = make(map[string]int)
+		}
+		if _, seen := missingIndex[t.Name]; !seen {
+			missingIndex[t.Name] = len(missing)
+			missing = append(missing, t.Name)
+		}
+		missingPos = append(missingPos, i)
+	}
+	if len(missing) > 0 {
+		parsedMissing := parseMissingNames(missing, c.fuzzy)
+		for _, pos := range missingPos {
+			resolved[pos] = parsedMissing[missingIndex[torrents[pos].Name]]
+		}
+	}
+
+	names := make(map[string]parsedName, len(torrents))
+	seasonHint := len(prevOwn.seasons)
+	if seasonHint == 0 {
+		seasonHint = len(torrents) / 12
+	}
+	counts := make(map[release.SeasonKey]int, seasonHint)
+	for i, t := range torrents {
+		parsed := resolved[i]
 		names[t.Name] = parsed
-		inv.seasons[parsed.season] = append(inv.seasons[parsed.season], Entry{Torrent: t, Release: parsed.release})
+		counts[parsed.season]++
+	}
+
+	// Carve every season slice from one contiguous backing array so a rebuild
+	// does not allocate growing slices for every season bucket.
+	entries := make([]Entry, len(torrents))
+	seasons := make(map[release.SeasonKey][]Entry, len(counts))
+	offset := 0
+	for season, count := range counts {
+		seasons[season] = entries[offset : offset : offset+count]
+		offset += count
+	}
+	for i, t := range torrents {
+		parsed := resolved[i]
+		seasons[parsed.season] = append(seasons[parsed.season], Entry{Torrent: t, Release: parsed.release})
+	}
+	inv := &Inventory{seasons: seasons, torrents: len(torrents)}
+
+	snapshotTorrents := slices.Clone(torrents)
+	var adapterID uint64
+	if version != 0 {
+		adapterID = c.adapterID
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Parsed names stay valid after a discard, so store them then too.
 	if _, ok := s.parsed[key]; ok || s.cleanUps == cleanUps {
-		s.parsed[key] = parsedNames{fuzzy: c.fuzzy, names: names}
+		s.parsed[key] = parsedNames{
+			fuzzy:     c.fuzzy,
+			names:     names,
+			torrents:  snapshotTorrents,
+			seasons:   seasons,
+			version:   version,
+			adapterID: adapterID,
+		}
 	}
 	// A discard during the read removed current from the store, so no later call sees this inventory.
 	current.inventory = inv
 	current.expiresAt = expiresAt
 	return inv, nil
+}
+
+func lookupParsedName(previous []map[string]parsedName, name string) (parsedName, bool) {
+	for _, earlier := range previous {
+		if parsed, ok := earlier[name]; ok {
+			return parsed, true
+		}
+	}
+	return parsedName{}, false
+}
+
+func parseMissingNames(names []string, fuzzy domain.FuzzyMatching) []parsedName {
+	out := make([]parsedName, len(names))
+	workers := min(runtime.GOMAXPROCS(0), maxParseWorkers, len(names)/parseBatchSize)
+	if len(names) < parallelParseThreshold || workers <= 1 {
+		for i, name := range names {
+			r := new(rls.ParseString(name))
+			out[i] = parsedName{release: r, season: release.SeasonKeyOf(r, fuzzy)}
+		}
+		return out
+	}
+
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for {
+				start := int(next.Add(parseBatchSize) - parseBatchSize)
+				if start >= len(names) {
+					return
+				}
+				end := min(start+parseBatchSize, len(names))
+				for i := start; i < end; i++ {
+					r := new(rls.ParseString(names[i]))
+					out[i] = parsedName{release: r, season: release.SeasonKeyOf(r, fuzzy)}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return out
 }
 
 // previousNames returns the parsed names of key first, then those of the
