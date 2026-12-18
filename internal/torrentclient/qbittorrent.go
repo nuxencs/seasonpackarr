@@ -304,9 +304,12 @@ type qbitSync struct {
 	// scopes caches filtered torrents and monotonic versions per InventoryScope.Key().
 	// nextVersion is monotonic across the lifetime of qbitSync so a pruned and
 	// recreated scope never reuses a version token held by inventory.Store.
+	// activeScopes tracks the scopes kept by the last pruneScopes call so an old
+	// in-flight view cannot re-insert a removed scope into scopes.
 	// Guarded by mu.
-	scopes      map[string]*qbitScopeCache
-	nextVersion uint64
+	scopes       map[string]*qbitScopeCache
+	activeScopes map[string]struct{}
+	nextVersion  uint64
 }
 
 func newQbitSync(client *qbittorrent.Client, redact func(error) error) *qbitSync {
@@ -400,6 +403,7 @@ func (s *qbitSync) disableLocked() {
 	s.disabled = true
 	s.sm = nil
 	s.scopes = nil
+	s.activeScopes = nil
 	s.cbMu.Lock()
 	s.prevMeta = nil
 	s.cbMu.Unlock()
@@ -408,8 +412,13 @@ func (s *qbitSync) disableLocked() {
 func (s *qbitSync) pruneScopes(active map[string]struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	copied := make(map[string]struct{}, len(active))
+	for key := range active {
+		copied[key] = struct{}{}
+	}
+	s.activeScopes = copied
 	maps.DeleteFunc(s.scopes, func(key string, _ *qbitScopeCache) bool {
-		_, ok := active[key]
+		_, ok := copied[key]
 		return !ok
 	})
 }
@@ -483,6 +492,12 @@ func (s *qbitSync) sync(ctx context.Context, q *qbitClient, sinceVersion uint64)
 	}
 
 	scopeKey := q.scope.Key()
+	if s.activeScopes != nil {
+		if _, active := s.activeScopes[scopeKey]; !active {
+			// Serve old views without caching a scope that clean-up removed.
+			return q.filterSyncSnapshot(snap, includeSubcats), 0, true, true, nil
+		}
+	}
 	if s.scopes == nil {
 		s.scopes = make(map[string]*qbitScopeCache)
 	}

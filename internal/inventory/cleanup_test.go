@@ -262,3 +262,64 @@ func TestCleanUp_KeepsSharedSessionUntilLastClientIsRemoved(t *testing.T) {
 	assert.Equal(t, []string{"default-4k"}, dropped)
 	assert.Equal(t, 1, session.closeCount(), "shared session closes once when no client uses it")
 }
+
+func TestCleanUp_ConnectDuringCleanUpCachesNoRemovedSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, proceed := make(chan struct{}), make(chan struct{})
+		connects := 0
+		store := New(func(context.Context, *domain.Client) (torrentclient.TorrentClient, error) {
+			connects++
+			if connects == 1 {
+				close(started)
+				<-proceed
+			}
+			return &fakeSharedSession{}, nil
+		}, loggertest.New())
+
+		oldCfg := configWith(map[string]*domain.Client{
+			"default": {Type: "qbittorrent", Host: "old-qbit", Port: 8080},
+		})
+		done := make(chan *Client, 1)
+		go func() {
+			handle, err := store.Client(t.Context(), "default", oldCfg)
+			assert.NoError(t, err)
+			done <- handle
+		}()
+		<-started
+
+		// Reload removes old-qbit while the login is still in flight.
+		_, err := store.CleanUp(configWith(map[string]*domain.Client{
+			"default": {Type: "qbittorrent", Host: "new-qbit", Port: 8080},
+		}))
+		require.NoError(t, err)
+		close(proceed)
+		handle := <-done
+		require.NotNil(t, handle, "in-flight connect still returns its handle to the caller")
+
+		store.mu.Lock()
+		assert.Empty(t, store.shared, "removed session must not be cached in shared after overlapping CleanUp")
+		assert.Empty(t, store.connections, "removed client binding must not be cached after overlapping CleanUp")
+		store.mu.Unlock()
+	})
+}
+
+func TestCleanUp_ClientDiscardRefreshesSlotAfterImportPolicyReload(t *testing.T) {
+	adapter := newCleanUpAdapter()
+	store := newTestStore(&fakeConnector{adapter: adapter})
+	old := &domain.Client{Type: "qbittorrent", Host: "qbit", Import: domain.ImportPolicy{Category: "tv-hd"}}
+	handle := newTestClient(t, store, "default", old, domain.FuzzyMatching{})
+	readInventory(t, handle)
+	require.Equal(t, 1, adapter.readCount())
+
+	// An import-policy-only reload drops the name binding while retaining the shared slot.
+	reloaded := old.Clone()
+	reloaded.Import.Category = "tv-hd-new"
+	dropped, err := store.CleanUp(configWith(map[string]*domain.Client{"default": &reloaded}))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"default"}, dropped)
+
+	// Calling Discard on the held handle must still drop the shared slot so the next read refreshes.
+	handle.Discard()
+	readInventory(t, handle)
+	assert.Equal(t, 2, adapter.readCount(), "held client handle must discard its shared slot after import-policy reload")
+}

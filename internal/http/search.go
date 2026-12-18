@@ -203,7 +203,7 @@ func (r *searchRunner) discover(ctx context.Context, req SearchRequest, rss bool
 			scope:   snapshot.Clients[name].Inventory.Key(),
 		}
 		if !refreshed[key] {
-			r.inv.DiscardClient(name)
+			client.Discard()
 		}
 		clientInventory, err := client.Inventory(ctx)
 		if err != nil {

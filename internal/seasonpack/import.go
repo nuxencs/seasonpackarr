@@ -125,7 +125,7 @@ func (c *call) importLocked(ctx context.Context, torrentBytes []byte) Outcome {
 	if hardlinkResult.sourceMissing {
 		c.log.Warn().Msg("hardlink source disappeared; refreshing client inventory and import plan")
 		c.p.plans.drop(clientName, plan.hashes)
-		c.p.inv.DiscardClient(clientName)
+		c.client.Discard()
 
 		refreshStarted := time.Now()
 		refreshedPlan, _, refreshOutcome := c.buildPlan(ctx, TorrentBytes(plan.torrentBytes))

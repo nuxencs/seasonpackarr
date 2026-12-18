@@ -28,7 +28,7 @@ func (s *Store) CleanUp(cfg domain.Config) ([]string, error) {
 		configured, ok := cfg.Clients[name]
 		return ok && configured != nil && configured.Equal(client)
 	}
-	usedConnKeys := make(map[torrentclient.ConnectionKey]bool, len(cfg.Clients))
+	usedConnKeys := make(map[torrentclient.ConnectionKey]struct{}, len(cfg.Clients))
 	usedSlots := make(map[inventorySlotKey]bool, len(cfg.Clients))
 	usedKeys := make(map[parsedNamesKey]bool, len(cfg.Clients))
 	activeScopesByConn := make(map[torrentclient.ConnectionKey]map[string]struct{}, len(cfg.Clients))
@@ -37,7 +37,7 @@ func (s *Store) CleanUp(cfg domain.Config) ([]string, error) {
 		if client != nil {
 			connKey := torrentclient.ConnectionKeyOf(*client)
 			scopeKey := client.Inventory.Key()
-			usedConnKeys[connKey] = true
+			usedConnKeys[connKey] = struct{}{}
 			usedSlots[inventorySlotKey{connKey: connKey, scope: scopeKey}] = true
 			usedKeys[parsedNamesKeyFor(*client)] = true
 			if activeScopesByConn[connKey] == nil {
@@ -78,7 +78,7 @@ func (s *Store) CleanUp(cfg domain.Config) ([]string, error) {
 		}
 	}
 	for connKey, sess := range s.shared {
-		if !usedConnKeys[connKey] {
+		if _, ok := usedConnKeys[connKey]; !ok {
 			delete(s.shared, connKey)
 			if closer, ok := sess.adapter.(io.Closer); ok {
 				closers = append(closers, closer)
@@ -90,6 +90,7 @@ func (s *Store) CleanUp(cfg domain.Config) ([]string, error) {
 		}
 	}
 	s.cleanUps++
+	s.activeConnKeys = usedConnKeys
 	maps.DeleteFunc(s.parsed, func(key parsedNamesKey, _ parsedNames) bool {
 		return !usedKeys[key]
 	})

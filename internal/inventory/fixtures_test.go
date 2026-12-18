@@ -251,20 +251,20 @@ type fakeSharedView struct {
 	scope   domain.InventoryScope
 }
 
-func (v *fakeSharedView) GetTorrents(ctx context.Context) ([]torrentclient.Torrent, error) {
-	torrents, _, _, err := v.GetTorrentsSince(ctx, 0)
+func (f *fakeSharedView) GetTorrents(ctx context.Context) ([]torrentclient.Torrent, error) {
+	torrents, _, _, err := f.GetTorrentsSince(ctx, 0)
 	return torrents, err
 }
 
-func (v *fakeSharedView) GetTorrentsSince(_ context.Context, sinceVersion uint64) ([]torrentclient.Torrent, uint64, bool, error) {
-	v.session.mu.Lock()
-	defer v.session.mu.Unlock()
-	v.session.reads++
-	v.session.sinceSeen = append(v.session.sinceSeen, sinceVersion)
-	key := v.scope.Key()
-	ver := v.session.versionByKey[key]
-	if v.session.unchangedByKey[key] && sinceVersion != 0 && sinceVersion == ver {
+func (f *fakeSharedView) GetTorrentsSince(_ context.Context, sinceVersion uint64) ([]torrentclient.Torrent, uint64, bool, error) {
+	f.session.mu.Lock()
+	defer f.session.mu.Unlock()
+	f.session.reads++
+	f.session.sinceSeen = append(f.session.sinceSeen, sinceVersion)
+	key := f.scope.Key()
+	ver := f.session.versionByKey[key]
+	if f.session.unchangedByKey[key] && sinceVersion != 0 && sinceVersion == ver {
 		return nil, ver, false, nil
 	}
-	return v.session.torrentsByKey[key], ver, true, nil
+	return f.session.torrentsByKey[key], ver, true, nil
 }

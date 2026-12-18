@@ -76,9 +76,12 @@ type Store struct {
 	reloaded chan struct{}
 	// parseEpisodeName is release.ParseEpisodeName. A test can count the parses.
 	parseEpisodeName func(path string) (*rls.Release, bool)
-	// cleanUps counts the clean-ups. A read that overlaps a clean-up adds no
-	// parsed-name key, because the clean-up can have removed that key as unused.
+	// cleanUps counts the clean-ups. A read or connect that overlaps a clean-up
+	// adds no stale parsed-name or shared-session key removed by the clean-up.
 	cleanUps uint64
+	// activeConnKeys holds the ConnectionKeys of the config of the last clean-up,
+	// and is nil before the first one.
+	activeConnKeys map[torrentclient.ConnectionKey]struct{}
 	// nextConnID assigns a unique non-zero ID to each connected adapter so
 	// versioned incremental reads never compare versions across two adapters.
 	nextConnID uint64
@@ -232,11 +235,12 @@ func (s *Store) Client(ctx context.Context, name string, cfg domain.Config) (*Cl
 				return nil, fmt.Errorf("failed to create torrent client: %w", ctx.Err())
 			}
 		}
+		cleanUps := s.cleanUps
 		attempt := &connectAttempt{done: make(chan struct{})}
 		s.connecting[connKey] = attempt
 		s.mu.Unlock()
 
-		cached, err := s.connectAndStore(ctx, name, config, connKey, attempt)
+		cached, err := s.connectAndStore(ctx, name, config, connKey, cleanUps, attempt)
 		if err != nil {
 			return nil, err
 		}
@@ -244,7 +248,7 @@ func (s *Store) Client(ctx context.Context, name string, cfg domain.Config) (*Cl
 	}
 }
 
-func (s *Store) connectAndStore(ctx context.Context, name string, config *domain.Client, connKey torrentclient.ConnectionKey, attempt *connectAttempt) (connection, error) {
+func (s *Store) connectAndStore(ctx context.Context, name string, config *domain.Client, connKey torrentclient.ConnectionKey, cleanUps uint64, attempt *connectAttempt) (connection, error) {
 	var (
 		adapter torrentclient.TorrentClient
 		err     error
@@ -271,10 +275,19 @@ func (s *Store) connectAndStore(ctx context.Context, name string, config *domain
 	s.mu.Lock()
 	s.nextConnID++
 	id := s.nextConnID
+	// If a clean-up ran while this connect was in flight and dropped connKey,
+	// return the handle to this caller without caching the removed session.
+	droppedDuringConnect := s.cleanUps != cleanUps
+	if droppedDuringConnect {
+		_, stillActive := s.activeConnKeys[connKey]
+		droppedDuringConnect = !stillActive
+	}
 	var cached connection
 	if shared, ok := adapter.(torrentclient.SharedTorrentClient); ok {
 		sess := &sharedSession{id: id, adapter: shared}
-		s.shared[connKey] = sess
+		if !droppedDuringConnect {
+			s.shared[connKey] = sess
+		}
 		cached = connection{
 			id:      id,
 			config:  config.Clone(),
@@ -288,7 +301,9 @@ func (s *Store) connectAndStore(ctx context.Context, name string, config *domain
 			adapter: adapter,
 		}
 	}
-	s.connections[name] = cached
+	if !droppedDuringConnect {
+		s.connections[name] = cached
+	}
 	delete(s.connecting, connKey)
 	close(attempt.done)
 	stored = true
@@ -318,6 +333,15 @@ func (c *Client) Name() string {
 // change it.
 func (c *Client) Snapshot() domain.Config {
 	return c.snapshot
+}
+
+// Discard drops the inventory slot used by this client handle, even if a
+// config reload removed the client's name binding while this handle was held.
+// A read in progress returns its result to its caller, but does not store it.
+func (c *Client) Discard() {
+	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
+	delete(c.store.inventories, inventorySlotKeyFor(c.config))
 }
 
 // Adapter returns the torrent client adapter, for file reads and the import.

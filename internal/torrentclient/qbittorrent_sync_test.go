@@ -463,6 +463,8 @@ func TestQbitSync_SharedSessionIsolatesScopesAndTracksVersions(t *testing.T) {
 			`{"rid":4}`,
 			// After hdScope is pruned, a new HD torrent arrives before hdScope is recreated.
 			`{"rid":5,"torrents":{"hd2":{"added_on":1700000005,"name":"Show.S01E02.1080p-GRP","category":"tv-hd","tags":"type:tv"}}}`,
+			// Empty delta after hdScope is re-activated.
+			`{"rid":6}`,
 		}
 	)
 
@@ -555,7 +557,21 @@ func TestQbitSync_SharedSessionIsolatesScopesAndTracksVersions(t *testing.T) {
 	assert.Contains(t, hd.sync.scopes, uhdScope.Key())
 	hd.sync.mu.Unlock()
 
-	// Recreating a pruned scope must never reuse an earlier version token, so passing the old hdV1 reports changed.
+	// An old in-flight view whose scope was pruned still gets accurate torrents without re-caching the removed scope.
+	hdOld, hdOldVer, hdOldChanged, err := hd.GetTorrentsSince(t.Context(), hdV1)
+	require.NoError(t, err)
+	assert.True(t, hdOldChanged)
+	assert.Zero(t, hdOldVer, "pruned scope returns unversioned result without caching")
+	assert.ElementsMatch(t, []Torrent{
+		{Hash: "hd1", Name: "Show.S01E01.1080p-GRP"},
+		{Hash: "hd2", Name: "Show.S01E02.1080p-GRP"},
+	}, hdOld)
+	hd.sync.mu.Lock()
+	assert.NotContains(t, hd.sync.scopes, hdScope.Key(), "removed scope must not be re-inserted into sync cache")
+	hd.sync.mu.Unlock()
+
+	// Re-adding hdScope in a later reload recreates its cache with a strictly newer version > hdV1.
+	hd.PruneScopes(map[string]struct{}{hdScope.Key(): {}, uhdScope.Key(): {}})
 	hdList3, hdV3, hdChanged3, err := hd.GetTorrentsSince(t.Context(), hdV1)
 	require.NoError(t, err)
 	assert.True(t, hdChanged3, "recreated scope must not match a pre-prune version token")
@@ -567,7 +583,7 @@ func TestQbitSync_SharedSessionIsolatesScopesAndTracksVersions(t *testing.T) {
 
 	mu.Lock()
 	assert.Equal(t, 1, loginCalls, "bound views share one login session")
-	assert.Equal(t, []string{"0", "1", "2", "3", "4"}, syncCalls, "only one rid=0 full sync ran across both scopes")
+	assert.Equal(t, []string{"0", "1", "2", "3", "4", "5"}, syncCalls, "only one rid=0 full sync ran across both scopes")
 	mu.Unlock()
 }
 
