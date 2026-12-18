@@ -182,6 +182,11 @@ func (r *searchRunner) discover(ctx context.Context, req SearchRequest, rss bool
 	}
 	handles := make(map[string]*inventory.Client, len(clients))
 	groups := make(map[seasonSearchKey]*seasonSearch)
+	type refreshKey struct {
+		connKey torrentclient.ConnectionKey
+		scope   string
+	}
+	refreshed := make(map[refreshKey]bool, len(clients))
 	for _, name := range clients {
 		if ctx.Err() != nil {
 			break
@@ -191,13 +196,21 @@ func (r *searchRunner) discover(ctx context.Context, req SearchRequest, rss bool
 			report.Failures = append(report.Failures, searchFailure{ClientName: name, Reason: "could not connect to torrent client"})
 			continue
 		}
-		// Search starts from fresh summaries. Exact planning can reuse this scan.
-		r.inv.DiscardClient(name)
+		// Search starts from fresh summaries. Exact planning and clients sharing
+		// the same connection and scope reuse this scan.
+		key := refreshKey{
+			connKey: torrentclient.ConnectionKeyOf(*snapshot.Clients[name]),
+			scope:   snapshot.Clients[name].Inventory.Key(),
+		}
+		if !refreshed[key] {
+			r.inv.DiscardClient(name)
+		}
 		clientInventory, err := client.Inventory(ctx)
 		if err != nil {
 			report.Failures = append(report.Failures, searchFailure{ClientName: name, Reason: "could not read torrent client inventory"})
 			continue
 		}
+		refreshed[key] = true
 		handles[name] = client
 		for entries := range clientInventory.SeasonGroups() {
 			// Each group is one season.

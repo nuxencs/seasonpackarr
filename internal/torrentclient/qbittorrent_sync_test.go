@@ -441,3 +441,158 @@ func TestQbitSync_KeepsPendingChangeAfterPreferenceError(t *testing.T) {
 		{Hash: "h2", Name: "Show.S01E02"},
 	}, recovered)
 }
+
+func TestQbitSync_SharedSessionIsolatesScopesAndTracksVersions(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu         sync.Mutex
+		loginCalls int
+		syncCalls  []string
+		step       int
+		responses  = []string{
+			`{"rid":1,"full_update":true,"torrents":{
+				"hd1":{"name":"Show.S01E01.1080p-GRP","category":"tv-hd","tags":"type:tv"},
+				"uhd1":{"name":"Show.S01E01.2160p-GRP","category":"tv-uhd","tags":"type:tv"}
+			}}`,
+			// Incremental empty delta when second scope reads right after first.
+			`{"rid":2}`,
+			// Add a new 4K torrent only: tv-uhd changes, tv-hd stays unchanged.
+			`{"rid":3,"torrents":{"uhd2":{"added_on":1700000003,"name":"Show.S01E02.2160p-GRP","category":"tv-uhd","tags":"type:tv"}}}`,
+			// Empty delta for hd check.
+			`{"rid":4}`,
+		}
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			loginCalls++
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "shared-sid"})
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/app/webapiVersion":
+			_, _ = w.Write([]byte("2.15.0"))
+		case "/api/v2/sync/maindata":
+			syncCalls = append(syncCalls, r.URL.Query().Get("rid"))
+			idx := min(step, len(responses)-1)
+			step++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(responses[idx]))
+		case "/api/v2/app/preferences":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"auto_tmm_enabled":true,"save_path":"/downloads"}`))
+		case "/api/v2/torrents/categories":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tv-hd":{"name":"tv-hd","savePath":"/downloads/hd"},"tv-uhd":{"name":"tv-uhd","savePath":"/downloads/uhd"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	hdScope := domain.InventoryScope{IncludeCategories: []string{"tv-hd"}}
+	uhdScope := domain.InventoryScope{IncludeCategories: []string{"tv-uhd"}}
+	hd, err := newQbitClient(t.Context(), &domain.Client{
+		Type:      "qbittorrent",
+		Host:      server.URL,
+		Username:  "admin",
+		Password:  "secret",
+		Import:    domain.ImportPolicy{Category: "tv-hd", Tags: []string{"hd"}},
+		Inventory: hdScope,
+	})
+	require.NoError(t, err)
+
+	bound := hd.Bind(domain.ImportPolicy{Category: "tv-uhd", Tags: []string{"4k"}}, uhdScope)
+	uhd, ok := bound.(*qbitClient)
+	require.True(t, ok)
+	assert.Same(t, hd.sync, uhd.sync, "bound view shares the underlying SyncManager")
+
+	// ImportDestination honors each bound view's own ImportPolicy.
+	hdDest, err := hd.ImportDestination(t.Context())
+	require.NoError(t, err)
+	uhdDest, err := uhd.ImportDestination(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "/downloads/hd", hdDest.Root())
+	assert.Equal(t, "/downloads/uhd", uhdDest.Root())
+
+	// First sync on hd populates SyncSnapshot with one full update.
+	hdList, hdV1, hdChanged, err := hd.GetTorrentsSince(t.Context(), 0)
+	require.NoError(t, err)
+	assert.True(t, hdChanged)
+	assert.Equal(t, []Torrent{{Hash: "hd1", Name: "Show.S01E01.1080p-GRP"}}, hdList)
+
+	// First sync on uhd uses incremental rid=1 on the same SyncManager and filters tv-uhd.
+	uhdList, uhdV1, uhdChanged, err := uhd.GetTorrentsSince(t.Context(), 0)
+	require.NoError(t, err)
+	assert.True(t, uhdChanged)
+	assert.Equal(t, []Torrent{{Hash: "uhd1", Name: "Show.S01E01.2160p-GRP"}}, uhdList)
+
+	// Delta adds uhd2 -> uhd changes and increments its version.
+	uhdList2, uhdV2, uhdChanged2, err := uhd.GetTorrentsSince(t.Context(), uhdV1)
+	require.NoError(t, err)
+	assert.True(t, uhdChanged2)
+	assert.Greater(t, uhdV2, uhdV1)
+	assert.ElementsMatch(t, []Torrent{
+		{Hash: "uhd1", Name: "Show.S01E01.2160p-GRP"},
+		{Hash: "uhd2", Name: "Show.S01E02.2160p-GRP"},
+	}, uhdList2)
+
+	// hd sees metaVersion changed, re-filters tv-hd, finds identical list -> unchanged!
+	hdList2, hdV2, hdChanged2, err := hd.GetTorrentsSince(t.Context(), hdV1)
+	require.NoError(t, err)
+	assert.False(t, hdChanged2, "unrelated torrent added in another scope must keep hd version unchanged")
+	assert.Equal(t, hdV1, hdV2)
+	assert.Nil(t, hdList2)
+
+	// Pruning drops removed scopes while retaining active scopes.
+	hd.PruneScopes(map[string]struct{}{uhdScope.Key(): {}})
+	hd.sync.mu.Lock()
+	assert.NotContains(t, hd.sync.scopes, hdScope.Key())
+	assert.Contains(t, hd.sync.scopes, uhdScope.Key())
+	hd.sync.mu.Unlock()
+
+	mu.Lock()
+	assert.Equal(t, 1, loginCalls, "bound views share one login session")
+	assert.Equal(t, []string{"0", "1", "2", "3"}, syncCalls, "only one rid=0 full sync ran across both scopes")
+	mu.Unlock()
+}
+
+func TestQbitSync_SharedSessionFallbackDisablesForAllViews(t *testing.T) {
+	t.Parallel()
+
+	var syncCalls, infoCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "sid"})
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/sync/maindata":
+			syncCalls.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/v2/torrents/info":
+			infoCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"hash":"h1","name":"Show.S01E01"}]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	hd, err := newQbitClient(t.Context(), &domain.Client{Type: "qbittorrent", Host: server.URL, Username: "u", Password: "p"})
+	require.NoError(t, err)
+	uhd := hd.Bind(domain.ImportPolicy{Category: "tv-uhd"}, domain.InventoryScope{})
+
+	got1, err := hd.GetTorrents(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []Torrent{{Hash: "h1", Name: "Show.S01E01"}}, got1)
+
+	got2, err := uhd.GetTorrents(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []Torrent{{Hash: "h1", Name: "Show.S01E01"}}, got2)
+
+	assert.Equal(t, int32(1), syncCalls.Load(), "once sync disables on one view, sibling views go straight to torrents/info")
+	assert.Equal(t, int32(2), infoCalls.Load())
+}

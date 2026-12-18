@@ -49,17 +49,23 @@ type delugeLabelAPI interface {
 
 type delugeLabelPluginFactory func(context.Context) (delugeLabelAPI, error)
 
-type delugeClient struct {
-	c      delugeAPI
-	policy domain.ImportPolicy
-	mu     sync.Mutex
-	label  delugeLabelPluginFactory
-	v1     bool
+// delugeSession owns the shared Deluge daemon RPC connection and serializes
+// access to it across any delugeClient views bound to the same ConnectionKey.
+type delugeSession struct {
+	c     delugeAPI
+	mu    sync.Mutex
+	label delugeLabelPluginFactory
+	v1    bool
 
 	// lost is true after a call failed below the RPC layer. go-deluge never
 	// dials again, and a late response would answer the next request, so the
 	// next call must connect again first. mu guards it.
 	lost bool
+}
+
+type delugeClient struct {
+	*delugeSession
+	policy domain.ImportPolicy
 
 	// pollInterval is a field so tests can shrink it to milliseconds.
 	pollInterval time.Duration
@@ -108,12 +114,25 @@ func newDelugeClient(ctx context.Context, client *domain.Client, version delugeV
 	}
 
 	return &delugeClient{
-		c:            c,
+		delugeSession: &delugeSession{
+			c:     c,
+			label: label,
+			v1:    version.v1,
+		},
 		policy:       client.Import,
-		label:        label,
-		v1:           version.v1,
 		pollInterval: 500 * time.Millisecond,
 	}, nil
+}
+
+// Bind returns a lightweight Deluge adapter sharing the underlying serialized
+// daemon RPC session with d while applying policy.
+func (d *delugeClient) Bind(policy domain.ImportPolicy, _ domain.InventoryScope) TorrentClient {
+	policy.Tags = slices.Clone(policy.Tags)
+	return &delugeClient{
+		delugeSession: d.delugeSession,
+		policy:        policy,
+		pollInterval:  d.pollInterval,
+	}
 }
 
 func buildDelugeSettings(client *domain.Client) (deluge.Settings, error) {

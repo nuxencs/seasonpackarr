@@ -188,19 +188,24 @@ func TestInventory_IsValidFor30Seconds(t *testing.T) {
 func TestInventory_ChangedClientConfigOrFuzzyMatchingReadsAgain(t *testing.T) {
 	adapter := &fakeAdapter{torrents: []torrentclient.Torrent{{Name: "Series.S01E01.1080p.WEB-DL-GRP"}}}
 	store := newTestStore(&fakeConnector{adapter: adapter})
-	client := &domain.Client{Type: "qbittorrent", Import: domain.ImportPolicy{Category: "one"}}
+	client := &domain.Client{Type: "qbittorrent", Host: "qbit", Import: domain.ImportPolicy{Category: "one"}}
 
 	readInventory(t, newTestClient(t, store, "default", client, domain.FuzzyMatching{}))
 	unchanged := client.Clone()
 	readInventory(t, newTestClient(t, store, "default", &unchanged, domain.FuzzyMatching{}))
 	require.Equal(t, 1, adapter.readCount(), "an unchanged config uses the stored inventory")
 
-	changed := client.Clone()
-	changed.Import.Category = "two"
-	readInventory(t, newTestClient(t, store, "default", &changed, domain.FuzzyMatching{}))
-	require.Equal(t, 2, adapter.readCount(), "a changed client config reads again")
+	importOnly := client.Clone()
+	importOnly.Import.Category = "two"
+	readInventory(t, newTestClient(t, store, "default", &importOnly, domain.FuzzyMatching{}))
+	require.Equal(t, 1, adapter.readCount(), "changing only import policy reuses the stored inventory")
 
-	readInventory(t, newTestClient(t, store, "default", &changed, domain.FuzzyMatching{SkipYearCompare: true}))
+	scoped := importOnly.Clone()
+	scoped.Inventory.IncludeCategories = []string{"two"}
+	readInventory(t, newTestClient(t, store, "default", &scoped, domain.FuzzyMatching{}))
+	require.Equal(t, 2, adapter.readCount(), "a changed inventory scope reads again")
+
+	readInventory(t, newTestClient(t, store, "default", &scoped, domain.FuzzyMatching{SkipYearCompare: true}))
 	require.Equal(t, 3, adapter.readCount(), "changed fuzzy matching settings read again")
 }
 
@@ -291,8 +296,17 @@ func TestInventory_DiscardDuringReadStoresNoResult(t *testing.T) {
 func TestInventory_DiscardEndpointKeepsOtherEndpoints(t *testing.T) {
 	adapter := &fakeAdapter{torrents: []torrentclient.Torrent{{Name: "Series.S01E01.1080p.WEB-DL-GRP"}}}
 	store := newTestStore(&fakeConnector{adapter: adapter})
-	hd := newTestClient(t, store, "hd", &domain.Client{Host: "qbit", Import: domain.ImportPolicy{Category: "hd"}}, domain.FuzzyMatching{})
-	alias := newTestClient(t, store, "uhd", &domain.Client{Type: "qbittorrent", Host: "qbit", Import: domain.ImportPolicy{Category: "uhd"}}, domain.FuzzyMatching{})
+	hd := newTestClient(t, store, "hd", &domain.Client{
+		Host:      "qbit",
+		Import:    domain.ImportPolicy{Category: "hd"},
+		Inventory: domain.InventoryScope{IncludeCategories: []string{"hd"}},
+	}, domain.FuzzyMatching{})
+	alias := newTestClient(t, store, "uhd", &domain.Client{
+		Type:      "qbittorrent",
+		Host:      "qbit",
+		Import:    domain.ImportPolicy{Category: "uhd"},
+		Inventory: domain.InventoryScope{IncludeCategories: []string{"uhd"}},
+	}, domain.FuzzyMatching{})
 	other := newTestClient(t, store, "other", &domain.Client{Host: "other"}, domain.FuzzyMatching{})
 	for _, client := range []*Client{hd, alias, other} {
 		readInventory(t, client)
@@ -309,7 +323,7 @@ func TestInventory_DiscardEndpointKeepsOtherEndpoints(t *testing.T) {
 	for _, client := range []*Client{hd, alias, other} {
 		readInventory(t, client)
 	}
-	assert.Equal(t, 6, adapter.readCount(), "a discard of one client keeps the other clients")
+	assert.Equal(t, 6, adapter.readCount(), "a discard of one scoped client keeps another scope on the same endpoint")
 }
 
 func TestInventory_ParsedNamesSurviveADiscard(t *testing.T) {
@@ -445,4 +459,158 @@ func TestInventory_ReusesSeasonsWhenVersionedAdapterReportsUnchanged(t *testing.
 	assert.Equal(t, []string{firstName, secondName}, torrentNames(inv3.SameSeason(seasonOf(firstName))))
 	assert.Same(t, r1, releaseOf(t, inv3, firstName))
 	assert.Equal(t, []uint64{0, 1, 1}, adapter.sinceSeen)
+}
+
+func TestStore_SharesSessionAcrossClientsWithSameConnectionKey(t *testing.T) {
+	const name = "Series.S01E01.1080p.WEB-DL-GRP"
+	scope := domain.InventoryScope{IncludeTags: []string{"type:tv"}}
+	session := &fakeSharedSession{
+		torrentsByKey: map[string][]torrentclient.Torrent{
+			scope.Key(): {{Hash: "a", Name: name}},
+		},
+		versionByKey: map[string]uint64{
+			scope.Key(): 1,
+		},
+	}
+	connects := 0
+	store := New(func(_ context.Context, client *domain.Client) (torrentclient.TorrentClient, error) {
+		connects++
+		if client.Password == "other-pass" {
+			return &fakeSharedSession{}, nil
+		}
+		return session, nil
+	}, loggertest.New())
+
+	hdCfg := &domain.Client{
+		Type: "qbittorrent", Host: "qbit", Port: 8080, Username: "admin", Password: "secret",
+		Import:    domain.ImportPolicy{Category: "tv-hd"},
+		Inventory: scope,
+	}
+	uhdCfg := &domain.Client{
+		Host: "http://QBIT:8080/", Username: "admin", Password: "secret",
+		Import:    domain.ImportPolicy{Category: "tv-uhd"},
+		Inventory: scope,
+	}
+	cfg := configWith(map[string]*domain.Client{"default": hdCfg, "default-4k": uhdCfg})
+
+	hd, err := store.Client(t.Context(), "default", cfg)
+	require.NoError(t, err)
+	uhd, err := store.Client(t.Context(), "default-4k", cfg)
+	require.NoError(t, err)
+	assert.Equal(t, 1, connects, "clients with the same ConnectionKey share one connect")
+	assert.Equal(t, hd.adapterID, uhd.adapterID, "bound views share the session ID")
+	assert.Equal(t, "tv-hd", hd.Adapter().(*fakeSharedView).policy.Category)
+	assert.Equal(t, "tv-uhd", uhd.Adapter().(*fakeSharedView).policy.Category)
+
+	// Shared slot: reading default warms default-4k.
+	inv1 := readInventory(t, hd)
+	inv2 := readInventory(t, uhd)
+	assert.Same(t, inv1, inv2, "clients with the same ConnectionKey and scope share one inventory slot")
+	assert.Equal(t, 1, session.readCount())
+
+	// After discard, default-4k refreshes with sinceVersion=1 from the shared session and skips rebuild when unchanged.
+	session.unchangedByKey = map[string]bool{scope.Key(): true}
+	store.DiscardClient("default")
+	inv3 := readInventory(t, uhd)
+	assert.Equal(t, 2, session.readCount())
+	assert.Equal(t, []uint64{0, 1}, session.sinceSeen)
+	assert.Same(t, releaseOf(t, inv1, name), releaseOf(t, inv3, name))
+
+	// Changing only ImportPolicy rebinds onto the existing shared session with no extra connect.
+	updatedHD := hdCfg.Clone()
+	updatedHD.Import.Category = "tv-hd-new"
+	hd2, err := store.Client(t.Context(), "default", configWith(map[string]*domain.Client{"default": &updatedHD}))
+	require.NoError(t, err)
+	assert.Equal(t, 1, connects)
+	assert.Equal(t, "tv-hd-new", hd2.Adapter().(*fakeSharedView).policy.Category)
+
+	// Different credentials on the same host open a separate session.
+	otherAuth := hdCfg.Clone()
+	otherAuth.Password = "other-pass"
+	_, err = store.Client(t.Context(), "other", configWith(map[string]*domain.Client{"other": &otherAuth}))
+	require.NoError(t, err)
+	assert.Equal(t, 2, connects)
+}
+
+func TestStore_DeduplicatesConcurrentConnectsOnSameConnectionKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, proceed := make(chan struct{}), make(chan struct{})
+		connects := 0
+		session := &fakeSharedSession{}
+		store := New(func(context.Context, *domain.Client) (torrentclient.TorrentClient, error) {
+			connects++
+			close(started)
+			<-proceed
+			return session, nil
+		}, loggertest.New())
+
+		cfg := configWith(map[string]*domain.Client{
+			"default":    {Type: "qbittorrent", Host: "qbit", Port: 8080, Import: domain.ImportPolicy{Category: "tv-hd"}},
+			"default-4k": {Type: "qbittorrent", Host: "qbit", Port: 8080, Import: domain.ImportPolicy{Category: "tv-uhd"}},
+		})
+
+		var (
+			wg      sync.WaitGroup
+			hd, uhd *Client
+			err1    error
+			err2    error
+		)
+		wg.Go(func() { hd, err1 = store.Client(t.Context(), "default", cfg) })
+		<-started
+		wg.Go(func() { uhd, err2 = store.Client(t.Context(), "default-4k", cfg) })
+
+		// A third caller with a canceled context stops waiting promptly without canceling the connect.
+		cancelCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, cancelErr := store.Client(cancelCtx, "default-4k", cfg)
+		require.ErrorIs(t, cancelErr, context.Canceled)
+
+		synctest.Wait()
+		assert.Equal(t, 1, connects, "concurrent callers share one in-flight connect")
+		close(proceed)
+		wg.Wait()
+
+		require.NoError(t, err1)
+		require.NoError(t, err2)
+		assert.Equal(t, 1, connects)
+		assert.Equal(t, hd.adapterID, uhd.adapterID)
+	})
+}
+
+func TestInventory_SharesSlotAcrossClientsWithSameConnectionAndScope(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const name = "Series.S01E01.1080p.WEB-DL-GRP"
+		started, proceed := make(chan struct{}), make(chan struct{})
+		adapter := &fakeAdapter{getTorrents: func(context.Context) ([]torrentclient.Torrent, error) {
+			close(started)
+			<-proceed
+			return []torrentclient.Torrent{{Name: name, Hash: "h1"}}, nil
+		}}
+		store := newTestStore(&fakeConnector{adapter: adapter})
+		hd := newTestClient(t, store, "default", &domain.Client{Host: "qbit", Import: domain.ImportPolicy{Category: "tv-hd"}}, domain.FuzzyMatching{})
+		uhd := newTestClient(t, store, "default-4k", &domain.Client{Type: "qbittorrent", Host: "http://QBIT:80/", Import: domain.ImportPolicy{Category: "tv-uhd"}}, domain.FuzzyMatching{})
+
+		var (
+			wg         sync.WaitGroup
+			inv1, inv2 *Inventory
+		)
+		wg.Go(func() {
+			var err error
+			inv1, err = hd.Inventory(t.Context())
+			assert.NoError(t, err)
+		})
+		<-started
+		wg.Go(func() {
+			var err error
+			inv2, err = uhd.Inventory(t.Context())
+			assert.NoError(t, err)
+		})
+		synctest.Wait()
+		assert.Equal(t, 1, adapter.readCount(), "concurrent reads for sibling clients wait on one shared scan")
+		close(proceed)
+		wg.Wait()
+
+		assert.Same(t, inv1, inv2)
+		assert.Equal(t, 1, adapter.readCount())
+	})
 }

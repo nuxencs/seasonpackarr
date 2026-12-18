@@ -364,3 +364,26 @@ func TestBuildTransmissionURL(t *testing.T) {
 		})
 	}
 }
+
+func TestTransmissionClient_BindSharesClientWithDistinctPolicy(t *testing.T) {
+	t.Parallel()
+	srv, _ := transmissionTestServer(t, map[string]string{"session-get": emptySessionResp})
+	hd := newTransmissionClientFromServer(t, srv, "", "")
+	hd.policy = domain.ImportPolicy{SavePath: "/downloads/hd", Tags: []string{"hd"}}
+
+	tags := []string{"4k"}
+	bound := hd.Bind(domain.ImportPolicy{SavePath: "/downloads/uhd", Tags: tags}, domain.InventoryScope{})
+	tags[0] = "mutated"
+
+	uhd, ok := bound.(*transmissionClient)
+	require.True(t, ok)
+	assert.Equal(t, hd.c, uhd.c, "bound view shares the underlying RPC client")
+
+	hdDest, err := hd.ImportDestination(t.Context())
+	require.NoError(t, err)
+	uhdDest, err := uhd.ImportDestination(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "/downloads/hd", hdDest.Root())
+	assert.Equal(t, "/downloads/uhd", uhdDest.Root())
+	assert.Equal(t, []string{"4k"}, uhd.policy.Tags, "Bind clones tags so caller mutations do not leak")
+}

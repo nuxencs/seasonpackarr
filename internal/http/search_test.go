@@ -214,6 +214,7 @@ func TestSearch_PreviewDeduplicatesClientAliases(t *testing.T) {
 	}
 	require.Equal(t, 1, accepted)
 	require.Equal(t, 2, report.Requests)
+	require.Equal(t, 1, f.torrentClient.TorrentCalls, "clients sharing connection and scope share one fresh inventory scan per run")
 }
 
 func TestSearch_HonorsRateLimitAcrossRuns(t *testing.T) {

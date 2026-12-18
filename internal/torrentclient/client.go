@@ -196,6 +196,24 @@ type VersionedTorrentClient interface {
 	GetTorrentsSince(ctx context.Context, sinceVersion uint64) (torrents []Torrent, version uint64, changed bool, err error)
 }
 
+// SharedTorrentClient is an optional interface for adapters whose underlying
+// network session (and incremental sync state, if any) can be shared across
+// configured clients with the same ConnectionKey. Bind returns a lightweight
+// TorrentClient view that shares that session while applying its own import
+// policy and inventory scope.
+type SharedTorrentClient interface {
+	TorrentClient
+	Bind(policy domain.ImportPolicy, scope domain.InventoryScope) TorrentClient
+}
+
+// ScopePruner is an optional interface for shared adapters that retain
+// per-scope state across reads (such as qBittorrent sync/maindata). Inventory
+// clean-up calls PruneScopes with the active scope keys of that connection so
+// removed scopes do not retain memory after a config reload.
+type ScopePruner interface {
+	PruneScopes(active map[string]struct{})
+}
+
 func fileResultsWithError(hashes []string, err error) []FileResult {
 	results := make([]FileResult, len(hashes))
 	for index, hash := range hashes {
@@ -309,6 +327,98 @@ func EndpointOf(client domain.Client) Endpoint {
 		host:     host,
 		port:     port,
 		path:     cleanPath,
+	}
+}
+
+// ConnectionKey identifies the authenticated torrent-client session that a
+// client config connects to. Configs with the same ConnectionKey can share one
+// underlying connection and sync session, even when their ImportPolicy,
+// InventoryScope, or SourceFolders differ. Its fields are unexported, so a
+// caller can only compare it, read its Endpoint, and use it as a map key.
+type ConnectionKey struct {
+	endpoint Endpoint
+	urlUser  string
+	rawQuery string
+	username string
+	password string
+	apiKey   string
+	hasAuth  bool
+}
+
+// Endpoint returns the client endpoint of the connection.
+func (k ConnectionKey) Endpoint() Endpoint {
+	return k.endpoint
+}
+
+// ConnectionKeyOf returns the authenticated session identity of client.
+func ConnectionKeyOf(client domain.Client) ConnectionKey {
+	ep := EndpointOf(client)
+	entry, ok := lookupClientType(client.Type)
+	if !ok {
+		return ConnectionKey{
+			endpoint: ep,
+			username: client.Username,
+			password: client.Password,
+			apiKey:   client.APIKey,
+			hasAuth:  client.Username != "" || client.Password != "" || client.APIKey != "",
+		}
+	}
+
+	switch entry.name {
+	case "qbittorrent":
+		var urlUser, rawQuery string
+		if addr, err := httpAddress(client); err == nil {
+			if addr.User != nil {
+				urlUser = addr.User.String()
+			}
+			rawQuery = addr.RawQuery
+		}
+		if client.APIKey != "" {
+			// When apiKey is set, qBittorrent ignores username and password.
+			return ConnectionKey{
+				endpoint: ep,
+				urlUser:  urlUser,
+				rawQuery: rawQuery,
+				apiKey:   client.APIKey,
+				hasAuth:  true,
+			}
+		}
+		return ConnectionKey{
+			endpoint: ep,
+			urlUser:  urlUser,
+			rawQuery: rawQuery,
+			username: client.Username,
+			password: client.Password,
+			hasAuth:  client.Username != "" || client.Password != "",
+		}
+	case "transmission":
+		if _, creds, err := buildTransmissionURL(&client); err == nil {
+			if creds != nil {
+				pw, _ := creds.Password()
+				return ConnectionKey{
+					endpoint: ep,
+					username: creds.Username(),
+					password: pw,
+					hasAuth:  true,
+				}
+			}
+			return ConnectionKey{endpoint: ep}
+		}
+	case "deluge-v1", "deluge-v2":
+		return ConnectionKey{
+			endpoint: ep,
+			username: client.Username,
+			password: client.Password,
+			hasAuth:  client.Username != "" || client.Password != "",
+		}
+	}
+
+	return ConnectionKey{
+		endpoint: ep,
+		username: client.Username,
+		password: client.Password,
+		apiKey:   client.APIKey,
+		hasAuth:  client.Username != "" || client.Password != "" || client.APIKey != "",
 	}
 }
 

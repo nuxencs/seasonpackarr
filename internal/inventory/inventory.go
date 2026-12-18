@@ -53,7 +53,14 @@ type Store struct {
 
 	mu          sync.Mutex
 	connections map[string]connection
-	inventories map[string]*slot
+	// shared holds one reusable session (and SyncManager, if any) per ConnectionKey
+	// for adapters that implement torrentclient.SharedTorrentClient.
+	shared map[torrentclient.ConnectionKey]*sharedSession
+	// connecting deduplicates concurrent connects to the same ConnectionKey.
+	connecting map[torrentclient.ConnectionKey]chan struct{}
+	// inventories caches the torrent inventory per (ConnectionKey, scope) so
+	// clients on the same connection and scope share one 30s TTL slot.
+	inventories map[inventorySlotKey]*slot
 	parsed      map[parsedNamesKey]parsedNames
 	// folderScans holds the last finished scan of each source folder path that a scan tried. Clients with the same
 	// path share it.
@@ -77,18 +84,38 @@ type Store struct {
 	nextConnID uint64
 }
 
+type sharedSession struct {
+	id      uint64
+	adapter torrentclient.SharedTorrentClient
+}
+
 type connection struct {
 	id      uint64
 	config  domain.Client
 	adapter torrentclient.TorrentClient
+	shared  *sharedSession
 }
 
-// slot holds the inventory of one client name for one client config and
-// fuzzy matching setting. A discard removes the slot from the store, so a
-// read that started before the discard cannot store its result.
+// inventorySlotKey identifies one torrent inventory cache slot: the authenticated
+// connection and the inventory scope. SourceFolders and ImportPolicy do not affect
+// the torrent list read from the client.
+type inventorySlotKey struct {
+	connKey torrentclient.ConnectionKey
+	scope   string
+}
+
+func inventorySlotKeyFor(client domain.Client) inventorySlotKey {
+	return inventorySlotKey{
+		connKey: torrentclient.ConnectionKeyOf(client),
+		scope:   client.Inventory.Key(),
+	}
+}
+
+// slot holds the inventory of one (ConnectionKey, scope) for one fuzzy matching
+// setting. A discard removes the slot from the store, so a read that started
+// before the discard cannot store its result.
 type slot struct {
-	config domain.Client
-	fuzzy  domain.FuzzyMatching
+	fuzzy domain.FuzzyMatching
 	// read lets one client read run at a time. It is a channel and not a
 	// mutex, so synctest sees a caller that waits for a read as blocked.
 	read chan struct{}
@@ -135,7 +162,9 @@ func New(connect ConnectFunc, log logger.Logger) *Store {
 		connect:     connect,
 		log:         log,
 		connections: make(map[string]connection),
-		inventories: make(map[string]*slot),
+		shared:      make(map[torrentclient.ConnectionKey]*sharedSession),
+		connecting:  make(map[torrentclient.ConnectionKey]chan struct{}),
+		inventories: make(map[inventorySlotKey]*slot),
 		parsed:      make(map[parsedNamesKey]parsedNames),
 		folderScans: make(map[string]folderScan),
 		scanning:    make(chan struct{}, 1),
@@ -156,31 +185,106 @@ type Client struct {
 	adapterID uint64
 }
 
-// Client returns a connected handle for the client name in cfg. It uses the
-// connection again when the client config did not change. A connection
-// failure wraps the error of the connect function.
+// Client returns a connected handle for the client name in cfg. It reuses the
+// connection when the client config did not change, and shares one underlying
+// session across clients with the same ConnectionKey when the adapter supports
+// torrentclient.SharedTorrentClient. A connection failure wraps the error of
+// the connect function.
 func (s *Store) Client(ctx context.Context, name string, cfg domain.Config) (*Client, error) {
 	config, ok := cfg.Clients[name]
 	if !ok || config == nil {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownClient, name)
 	}
 
-	s.mu.Lock()
-	cached, ok := s.connections[name]
-	s.mu.Unlock()
-	if !ok || !cached.config.Equal(*config) {
-		// Connect without the lock, because a login can take long.
-		adapter, err := s.connect(ctx, config)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create torrent client: %w", err)
-		}
+	connKey := torrentclient.ConnectionKeyOf(*config)
+	for {
 		s.mu.Lock()
-		s.nextConnID++
-		cached = connection{id: s.nextConnID, config: config.Clone(), adapter: adapter}
-		s.connections[name] = cached
+		if cached, ok := s.connections[name]; ok && cached.config.Equal(*config) {
+			s.mu.Unlock()
+			return s.newClientHandle(name, cfg, cached), nil
+		}
+		if sess, ok := s.shared[connKey]; ok {
+			cached := connection{
+				id:      sess.id,
+				config:  config.Clone(),
+				adapter: sess.adapter.Bind(config.Import, config.Inventory),
+				shared:  sess,
+			}
+			s.connections[name] = cached
+			s.mu.Unlock()
+			return s.newClientHandle(name, cfg, cached), nil
+		}
+		if wait, ok := s.connecting[connKey]; ok {
+			s.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, fmt.Errorf("failed to create torrent client: %w", ctx.Err())
+			}
+		}
+		done := make(chan struct{})
+		s.connecting[connKey] = done
 		s.mu.Unlock()
+
+		cached, err := s.connectAndStore(ctx, name, config, connKey, done)
+		if err != nil {
+			return nil, err
+		}
+		return s.newClientHandle(name, cfg, cached), nil
+	}
+}
+
+func (s *Store) connectAndStore(ctx context.Context, name string, config *domain.Client, connKey torrentclient.ConnectionKey, done chan struct{}) (connection, error) {
+	var (
+		adapter torrentclient.TorrentClient
+		err     error
+		stored  bool
+	)
+	defer func() {
+		if !stored {
+			s.mu.Lock()
+			delete(s.connecting, connKey)
+			close(done)
+			s.mu.Unlock()
+		}
+	}()
+
+	// Connect without the lock, because a login can take long.
+	adapter, err = s.connect(ctx, config)
+	if err != nil {
+		return connection{}, fmt.Errorf("failed to create torrent client: %w", err)
 	}
 
+	s.mu.Lock()
+	s.nextConnID++
+	id := s.nextConnID
+	var cached connection
+	if shared, ok := adapter.(torrentclient.SharedTorrentClient); ok {
+		sess := &sharedSession{id: id, adapter: shared}
+		s.shared[connKey] = sess
+		cached = connection{
+			id:      id,
+			config:  config.Clone(),
+			adapter: shared.Bind(config.Import, config.Inventory),
+			shared:  sess,
+		}
+	} else {
+		cached = connection{
+			id:      id,
+			config:  config.Clone(),
+			adapter: adapter,
+		}
+	}
+	s.connections[name] = cached
+	delete(s.connecting, connKey)
+	close(done)
+	stored = true
+	s.mu.Unlock()
+	return cached, nil
+}
+
+func (s *Store) newClientHandle(name string, cfg domain.Config, cached connection) *Client {
 	return &Client{
 		store:     s,
 		name:      name,
@@ -189,7 +293,7 @@ func (s *Store) Client(ctx context.Context, name string, cfg domain.Config) (*Cl
 		fuzzy:     cfg.FuzzyMatching,
 		adapter:   cached.adapter,
 		adapterID: cached.id,
-	}, nil
+	}
 }
 
 // Name returns the client name in the config.
@@ -238,7 +342,8 @@ func (s *Store) readSlot(ctx context.Context, c *Client, current *slot) (*Invent
 	current.read <- struct{}{}
 	defer func() { <-current.read }()
 
-	if inv, stored := s.storedInventory(c.name, current); inv != nil || !stored {
+	key := inventorySlotKeyFor(c.config)
+	if inv, stored := s.storedInventory(key, current); inv != nil || !stored {
 		return inv, !stored, nil
 	}
 	inv, err := s.scan(ctx, c, current)
@@ -247,22 +352,23 @@ func (s *Store) readSlot(ctx context.Context, c *Client, current *slot) (*Invent
 
 // slotFor returns the slot of c, and its inventory while it is valid.
 func (s *Store) slotFor(c *Client) (*slot, *Inventory) {
+	key := inventorySlotKeyFor(c.config)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current := s.inventories[c.name]
-	if current == nil || !current.config.Equal(c.config) || current.fuzzy != c.fuzzy {
-		current = &slot{config: c.config, fuzzy: c.fuzzy, read: make(chan struct{}, 1)}
-		s.inventories[c.name] = current
+	current := s.inventories[key]
+	if current == nil || current.fuzzy != c.fuzzy {
+		current = &slot{fuzzy: c.fuzzy, read: make(chan struct{}, 1)}
+		s.inventories[key] = current
 	}
 	return current, current.validInventory()
 }
 
 // storedInventory reports whether the store still holds current, and its
 // inventory while it is valid.
-func (s *Store) storedInventory(name string, current *slot) (*Inventory, bool) {
+func (s *Store) storedInventory(key inventorySlotKey, current *slot) (*Inventory, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.inventories[name] != current {
+	if s.inventories[key] != current {
 		return nil, false
 	}
 	return current.validInventory(), true
@@ -482,12 +588,14 @@ func (s *Store) previousNames(key parsedNamesKey, fuzzy domain.FuzzyMatching) []
 	return previous
 }
 
-// DiscardClient drops the inventory of the client name. A read in progress
-// returns its result to its caller, but does not store it.
+// DiscardClient drops the inventory slot used by the client name. A read in
+// progress returns its result to its caller, but does not store it.
 func (s *Store) DiscardClient(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.inventories, name)
+	if conn, ok := s.connections[name]; ok {
+		delete(s.inventories, inventorySlotKeyFor(conn.config))
+	}
 }
 
 // DiscardEndpoint drops the inventory of each client on endpoint, because an
@@ -496,8 +604,8 @@ func (s *Store) DiscardClient(name string) {
 func (s *Store) DiscardEndpoint(endpoint torrentclient.Endpoint) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	maps.DeleteFunc(s.inventories, func(_ string, sl *slot) bool {
-		return torrentclient.EndpointOf(sl.config) == endpoint
+	maps.DeleteFunc(s.inventories, func(key inventorySlotKey, _ *slot) bool {
+		return key.connKey.Endpoint() == endpoint
 	})
 }
 

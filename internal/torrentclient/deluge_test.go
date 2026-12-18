@@ -118,9 +118,9 @@ func (f *fakeDelugeAPI) ResumeTorrents(_ context.Context, ids ...string) error {
 
 func newTestDelugeClient(api *fakeDelugeAPI, policy domain.ImportPolicy) *delugeClient {
 	return &delugeClient{
-		c:            api,
-		policy:       policy,
-		pollInterval: time.Millisecond,
+		delugeSession: &delugeSession{c: api},
+		policy:        policy,
+		pollInterval:  time.Millisecond,
 	}
 }
 
@@ -536,4 +536,37 @@ func TestDelugeImport_DoesNotMutateExistingV1Torrent(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Empty(t, api.resumed)
+}
+
+func TestDelugeClient_BindSharesSerializedSessionWithDistinctPolicy(t *testing.T) {
+	t.Parallel()
+
+	api := &fakeDelugeAPI{
+		torrents: map[string]*deluge.TorrentStatus{
+			"h1": {Hash: "h1", Name: "Show.S01E01.1080p-GRP"},
+		},
+	}
+	hd := newTestDelugeClient(api, domain.ImportPolicy{SavePath: "/downloads/hd", Tags: []string{"hd"}})
+	tags := []string{"uhd"}
+	bound := hd.Bind(domain.ImportPolicy{SavePath: "/downloads/uhd", Tags: tags}, domain.InventoryScope{})
+	tags[0] = "mutated"
+
+	uhd, ok := bound.(*delugeClient)
+	require.True(t, ok)
+	assert.Same(t, hd.delugeSession, uhd.delugeSession, "bound view shares the underlying serialized Deluge session")
+
+	hdDest, err := hd.ImportDestination(t.Context())
+	require.NoError(t, err)
+	uhdDest, err := uhd.ImportDestination(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "/downloads/hd", hdDest.Root())
+	assert.Equal(t, "/downloads/uhd", uhdDest.Root())
+	assert.Equal(t, []string{"uhd"}, uhd.policy.Tags)
+
+	// Closing through the root marks the shared session lost so sibling views reconnect safely.
+	require.NoError(t, hd.Close())
+	torrents, err := uhd.GetTorrents(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []Torrent{{Hash: "h1", Name: "Show.S01E01.1080p-GRP"}}, torrents)
+	assert.Equal(t, 1, api.connectCalls, "sibling view reconnects the shared session after Close")
 }

@@ -156,10 +156,10 @@ func TestCleanUp_KeepsAnInventoryThatARequestStoredMeanwhile(t *testing.T) {
 		}
 		connector := &fakeConnector{adapter: adapter}
 		store := newTestStore(connector)
-		old := &domain.Client{Type: "qbittorrent", Host: "qbit", Import: domain.ImportPolicy{Category: "tv"}}
+		old := &domain.Client{Type: "qbittorrent", Host: "qbit", Inventory: domain.InventoryScope{IncludeCategories: []string{"tv"}}}
 		readInventory(t, newTestClient(t, store, "default", old, domain.FuzzyMatching{}))
 		changed := old.Clone()
-		changed.Import.Category = "tv-hd"
+		changed.Inventory.IncludeCategories = []string{"tv-hd"}
 		newCfg := configWith(map[string]*domain.Client{"default": &changed})
 		handle, err := store.Client(t.Context(), "default", newCfg)
 		require.NoError(t, err)
@@ -202,4 +202,63 @@ func TestCleanUp_ClosesDroppedAdaptersThatRequestsStillUse(t *testing.T) {
 
 	assert.Same(t, closing, handles["b"].Adapter(), "a request keeps its adapter")
 	assert.Len(t, slices.Collect(readInventory(t, handles["b"]).SameSeason(seasonOf(cleanUpTorrentName))), 1, "a request that holds a closed adapter still reads")
+}
+
+func TestCleanUp_KeepsSharedSessionUntilLastClientIsRemoved(t *testing.T) {
+	hdScope := domain.InventoryScope{IncludeCategories: []string{"tv-hd"}}
+	uhdScope := domain.InventoryScope{IncludeCategories: []string{"tv-uhd"}}
+	session := &fakeSharedSession{
+		torrentsByKey: map[string][]torrentclient.Torrent{
+			hdScope.Key():  {{Hash: "h1", Name: cleanUpTorrentName}},
+			uhdScope.Key(): {{Hash: "h2", Name: cleanUpTorrentName}},
+		},
+	}
+	connects := 0
+	store := New(func(context.Context, *domain.Client) (torrentclient.TorrentClient, error) {
+		connects++
+		return session, nil
+	}, loggertest.New())
+
+	hd := &domain.Client{
+		Type: "qbittorrent", Host: "qbit", Port: 8080, Username: "admin", Password: "secret",
+		Import: domain.ImportPolicy{Category: "tv-hd"}, Inventory: hdScope,
+	}
+	uhd := &domain.Client{
+		Type: "qbittorrent", Host: "qbit", Port: 8080, Username: "admin", Password: "secret",
+		Import: domain.ImportPolicy{Category: "tv-uhd"}, Inventory: uhdScope,
+	}
+	cfg := configWith(map[string]*domain.Client{"default": hd, "default-4k": uhd})
+	hdHandle, err := store.Client(t.Context(), "default", cfg)
+	require.NoError(t, err)
+	uhdHandle, err := store.Client(t.Context(), "default-4k", cfg)
+	require.NoError(t, err)
+	readInventory(t, hdHandle)
+	readInventory(t, uhdHandle)
+	require.Equal(t, 1, connects)
+
+	// Removing default keeps the shared session open for default-4k and prunes hdScope.
+	dropped, err := store.CleanUp(configWith(map[string]*domain.Client{"default-4k": uhd}))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"default"}, dropped)
+	assert.Zero(t, session.closeCount(), "shared session stays open while another client uses it")
+	require.Len(t, session.prunedScopes, 1)
+	assert.Equal(t, map[string]struct{}{uhdScope.Key(): {}}, session.prunedScopes[0])
+
+	// Changing only ImportPolicy on default-4k drops its binding without closing or reconnecting the shared session.
+	rebound := uhd.Clone()
+	rebound.Import.Category = "tv-uhd-new"
+	dropped, err = store.CleanUp(configWith(map[string]*domain.Client{"default-4k": &rebound}))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"default-4k"}, dropped)
+	assert.Zero(t, session.closeCount())
+	reboundHandle, err := store.Client(t.Context(), "default-4k", configWith(map[string]*domain.Client{"default-4k": &rebound}))
+	require.NoError(t, err)
+	assert.Equal(t, 1, connects, "re-binding after import policy change reuses the shared session")
+	assert.Equal(t, "tv-uhd-new", reboundHandle.Adapter().(*fakeSharedView).policy.Category)
+
+	// Removing the last client closes the shared session once.
+	dropped, err = store.CleanUp(domain.Config{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"default-4k"}, dropped)
+	assert.Equal(t, 1, session.closeCount(), "shared session closes once when no client uses it")
 }

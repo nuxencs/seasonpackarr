@@ -209,8 +209,10 @@ func TestInventory_RetainedMemory(t *testing.T) {
 func expireInventory(store *Store, name string) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if sl := store.inventories[name]; sl != nil {
-		sl.expiresAt = time.Time{}
+	if conn, ok := store.connections[name]; ok {
+		if sl := store.inventories[inventorySlotKeyFor(conn.config)]; sl != nil {
+			sl.expiresAt = time.Time{}
+		}
 	}
 }
 

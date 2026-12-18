@@ -10,6 +10,7 @@ import (
 
 	"github.com/nuxencs/seasonpackarr/internal/domain"
 	"github.com/nuxencs/seasonpackarr/internal/logger/loggertest"
+	"github.com/nuxencs/seasonpackarr/internal/placement"
 	"github.com/nuxencs/seasonpackarr/internal/release"
 	"github.com/nuxencs/seasonpackarr/internal/torrentclient"
 
@@ -174,4 +175,96 @@ func (f *fakeProvider) store(cfg domain.Config) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cfg = cfg
+}
+
+// fakeSharedSession simulates a real shared-session adapter (like qbitClient or
+// delugeClient) that supports Bind, VersionedTorrentClient, ScopePruner, and Close.
+type fakeSharedSession struct {
+	mu             sync.Mutex
+	torrentsByKey  map[string][]torrentclient.Torrent
+	versionByKey   map[string]uint64
+	unchangedByKey map[string]bool
+	sinceSeen      []uint64
+	reads          int
+	closes         int
+	closeErr       error
+	prunedScopes   []map[string]struct{}
+}
+
+func (f *fakeSharedSession) Bind(policy domain.ImportPolicy, scope domain.InventoryScope) torrentclient.TorrentClient {
+	return &fakeSharedView{
+		session: f,
+		policy:  policy,
+		scope:   scope.Clone(),
+	}
+}
+
+func (f *fakeSharedSession) GetTorrents(ctx context.Context) ([]torrentclient.Torrent, error) {
+	return (&fakeSharedView{session: f}).GetTorrents(ctx)
+}
+
+func (f *fakeSharedSession) GetFiles(context.Context, []string) []torrentclient.FileResult {
+	return nil
+}
+
+func (f *fakeSharedSession) ImportDestination(context.Context) (placement.Destination, error) {
+	return placement.Destination{}, nil
+}
+
+func (f *fakeSharedSession) Import(context.Context, torrentclient.ImportRequest) (torrentclient.ImportReport, error) {
+	return torrentclient.ImportReport{}, nil
+}
+
+func (f *fakeSharedSession) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closes++
+	return f.closeErr
+}
+
+func (f *fakeSharedSession) closeCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closes
+}
+
+func (f *fakeSharedSession) readCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
+}
+
+func (f *fakeSharedSession) PruneScopes(active map[string]struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	copied := make(map[string]struct{}, len(active))
+	for k := range active {
+		copied[k] = struct{}{}
+	}
+	f.prunedScopes = append(f.prunedScopes, copied)
+}
+
+type fakeSharedView struct {
+	torrentclient.TorrentClient
+	session *fakeSharedSession
+	policy  domain.ImportPolicy
+	scope   domain.InventoryScope
+}
+
+func (v *fakeSharedView) GetTorrents(ctx context.Context) ([]torrentclient.Torrent, error) {
+	torrents, _, _, err := v.GetTorrentsSince(ctx, 0)
+	return torrents, err
+}
+
+func (v *fakeSharedView) GetTorrentsSince(_ context.Context, sinceVersion uint64) ([]torrentclient.Torrent, uint64, bool, error) {
+	v.session.mu.Lock()
+	defer v.session.mu.Unlock()
+	v.session.reads++
+	v.session.sinceSeen = append(v.session.sinceSeen, sinceVersion)
+	key := v.scope.Key()
+	ver := v.session.versionByKey[key]
+	if v.session.unchangedByKey[key] && sinceVersion != 0 && sinceVersion == ver {
+		return nil, ver, false, nil
+	}
+	return v.session.torrentsByKey[key], ver, true, nil
 }
