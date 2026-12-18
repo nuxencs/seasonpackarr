@@ -262,13 +262,14 @@ type qbitSync struct {
 	consecutiveFullUpdates int
 	sharedSession          bool
 	pendingFull            bool
-	pendingDirty           bool
+	metaVersion            uint64
 	prevMeta               map[string]qbitTorrentMeta
 
-	cachedTorrents []Torrent
-	cachedVersion  uint64
-	cachedSubcats  bool
-	hasCached      bool
+	cachedTorrents    []Torrent
+	cachedVersion     uint64
+	cachedMetaVersion uint64
+	cachedSubcats     bool
+	hasCached         bool
 }
 
 func newQbitSync(client *qbittorrent.Client, redact func(error) error) *qbitSync {
@@ -309,14 +310,15 @@ func newQbitSync(client *qbittorrent.Client, redact func(error) error) *qbitSync
 			if s.pendingFull {
 				s.rebuildMetaLocked(u.Snapshot)
 				s.pendingFull = false
-				s.pendingDirty = true
+				s.metaVersion++
 				return
 			}
+			changed := false
 			if len(u.Changes.TorrentsRemoved) > 0 {
 				for _, hash := range u.Changes.TorrentsRemoved {
 					delete(s.prevMeta, hash)
 				}
-				s.pendingDirty = true
+				changed = true
 			}
 			for _, hash := range u.Changes.Torrents {
 				t, ok := u.Snapshot.Torrent(hash)
@@ -326,8 +328,11 @@ func newQbitSync(client *qbittorrent.Client, redact func(error) error) *qbitSync
 				meta := qbitTorrentMeta{name: t.Name, category: t.Category, tags: t.Tags}
 				if old, existed := s.prevMeta[hash]; !existed || old != meta {
 					s.prevMeta[hash] = meta
-					s.pendingDirty = true
+					changed = true
 				}
+			}
+			if changed {
+				s.metaVersion++
 			}
 		},
 		OnTorrentsLeftOut: func(_ []string) {
@@ -359,6 +364,7 @@ func (s *qbitSync) disableLocked() {
 	s.sm = nil
 	s.cachedTorrents = nil
 	s.cachedVersion = 0
+	s.cachedMetaVersion = 0
 	s.hasCached = false
 	s.cbMu.Lock()
 	s.prevMeta = nil
@@ -406,18 +412,21 @@ func (s *qbitSync) sync(ctx context.Context, q *qbitClient, sinceVersion uint64)
 	s.sawFull = false
 	s.initialized = true
 	shared := s.sharedSession
-	dirty := s.pendingDirty || s.pendingFull
 	if s.pendingFull {
 		s.rebuildMetaLocked(snap)
 		s.pendingFull = false
+		s.metaVersion++
 	}
-	s.pendingDirty = false
+	metaVersion := s.metaVersion
 	s.cbMu.Unlock()
 
 	includeSubcats := false
 	if len(q.scope.IncludeCategories) > 0 {
 		includeSubcats, err = q.subcategoriesEnabled(ctx)
 		if err != nil {
+			if shared {
+				s.disableLocked()
+			}
 			return nil, 0, false, true, err
 		}
 	}
@@ -430,12 +439,13 @@ func (s *qbitSync) sync(ctx context.Context, q *qbitClient, sinceVersion uint64)
 		return filtered, 0, true, true, nil
 	}
 
-	if !s.hasCached || dirty || includeSubcats != s.cachedSubcats {
+	if !s.hasCached || metaVersion != s.cachedMetaVersion || includeSubcats != s.cachedSubcats {
 		next := q.filterSyncSnapshot(snap, includeSubcats)
 		if !s.hasCached || !slices.Equal(s.cachedTorrents, next) {
 			s.cachedTorrents = next
 			s.cachedVersion++
 		}
+		s.cachedMetaVersion = metaVersion
 		s.cachedSubcats = includeSubcats
 		s.hasCached = true
 	}

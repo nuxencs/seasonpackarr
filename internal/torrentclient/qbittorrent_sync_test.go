@@ -364,3 +364,80 @@ func TestQbitSync_ErrorOmitsHostPath(t *testing.T) {
 	assert.NotContains(t, err.Error(), "SECRET-KEY")
 	assert.Contains(t, err.Error(), strings.TrimPrefix(server.URL, "http://")+"/[redacted]/api/v2/sync/maindata")
 }
+
+// TestQbitSync_KeepsPendingChangeAfterPreferenceError verifies that a transient
+// app/preferences error after a metadata delta does not lose the invalidation
+// when the next sync is empty or speed-only.
+func TestQbitSync_KeepsPendingChangeAfterPreferenceError(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu        sync.Mutex
+		failPrefs bool
+		step      int
+		responses = []string{
+			`{"rid":1,"full_update":true,"torrents":{"h1":{"name":"Show.S01E01","category":"tv","tags":""}}}`,
+			// Add h2 to the scoped category while preferences fail.
+			`{"rid":2,"torrents":{"h2":{"added_on":1700000002,"name":"Show.S01E02","category":"tv","tags":""}}}`,
+			// Empty delta after preferences recover: h2 must still appear.
+			`{"rid":3}`,
+		}
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v2/app/webapiVersion":
+			_, _ = w.Write([]byte("2.11.4"))
+		case "/api/v2/app/preferences":
+			if failPrefs {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"use_subcategories":false}`))
+		case "/api/v2/sync/maindata":
+			idx := min(step, len(responses)-1)
+			step++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(responses[idx]))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := newQbitClient(t.Context(), &domain.Client{
+		Type:      "qbittorrent",
+		Host:      server.URL,
+		Inventory: domain.InventoryScope{IncludeCategories: []string{"tv"}},
+	})
+	require.NoError(t, err)
+
+	// Initial sync populates the cache with h1.
+	first, v1, changed, err := client.GetTorrentsSince(t.Context(), 0)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, []Torrent{{Hash: "h1", Name: "Show.S01E01"}}, first)
+
+	// Delta adds h2, but app/preferences fails.
+	mu.Lock()
+	failPrefs = true
+	mu.Unlock()
+	_, _, _, err = client.GetTorrentsSince(t.Context(), v1)
+	require.Error(t, err)
+
+	// Preferences recover and next sync is an empty delta: cache must rebuild and return h2.
+	mu.Lock()
+	failPrefs = false
+	mu.Unlock()
+	recovered, v2, changed, err := client.GetTorrentsSince(t.Context(), v1)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Greater(t, v2, v1)
+	assert.ElementsMatch(t, []Torrent{
+		{Hash: "h1", Name: "Show.S01E01"},
+		{Hash: "h2", Name: "Show.S01E02"},
+	}, recovered)
+}
