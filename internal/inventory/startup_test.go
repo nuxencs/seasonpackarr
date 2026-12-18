@@ -30,14 +30,51 @@ func TestReadAtStartup_ReadsEachClientAndSharesParsedNames(t *testing.T) {
 
 	store.ReadAtStartup(t.Context(), &fakeProvider{cfg: cfg})
 
-	assert.Equal(t, 2, adapter.readCount(), "each client has its own inventory")
+	assert.Equal(t, 1, adapter.readCount(), "clients on the same connection and scope share one startup read")
 	first := readInventory(t, newTestClient(t, store, "default", hd, domain.FuzzyMatching{}))
 	second := readInventory(t, newTestClient(t, store, "default-4k", uhd, domain.FuzzyMatching{}))
-	assert.Equal(t, 2, adapter.readCount(), "the first announce finds the inventory of each client")
+	assert.Equal(t, 1, adapter.readCount(), "the first announce finds the inventory of each client")
+	assert.Same(t, first, second)
 	assert.Same(t, releaseOf(t, first, name), releaseOf(t, second, name), "the clients of one endpoint share the parsed names")
 	event := log.Events(t).RequireField(t, "client inventory ready", "clientname", "default")
 	assert.EqualValues(t, 3, event["torrents"])
 	assert.Contains(t, event, "duration_ms")
+	event4k := log.Events(t).RequireField(t, "client inventory ready", "clientname", "default-4k")
+	assert.EqualValues(t, 3, event4k["torrents"])
+}
+
+func TestReadAtStartup_SharesSessionAndParsedNamesAcrossScopes(t *testing.T) {
+	const (
+		sharedName = "Series.S01E01.1080p.WEB-DL-GRP"
+		uhdName    = "Series.S01E01.2160p.WEB-DL-GRP"
+	)
+	hdScope := domain.InventoryScope{IncludeCategories: []string{"tv-hd"}}
+	uhdScope := domain.InventoryScope{IncludeCategories: []string{"tv-uhd"}}
+	session := &fakeSharedSession{
+		torrentsByKey: map[string][]torrentclient.Torrent{
+			hdScope.Key():  {{Hash: "h1", Name: sharedName}},
+			uhdScope.Key(): {{Hash: "h1", Name: sharedName}, {Hash: "h2", Name: uhdName}},
+		},
+	}
+	connects := 0
+	log := loggertest.New()
+	store := New(func(context.Context, *domain.Client) (torrentclient.TorrentClient, error) {
+		connects++
+		return session, nil
+	}, log)
+	hd := &domain.Client{Type: "qbittorrent", Host: "qbit", Import: domain.ImportPolicy{Category: "tv-hd"}, Inventory: hdScope}
+	uhd := &domain.Client{Type: "qbittorrent", Host: "qbit", Import: domain.ImportPolicy{Category: "tv-uhd"}, Inventory: uhdScope}
+	cfg := configWith(map[string]*domain.Client{"default": hd, "default-4k": uhd})
+
+	store.ReadAtStartup(t.Context(), &fakeProvider{cfg: cfg})
+
+	assert.Equal(t, 1, connects, "both scopes share one session at startup")
+	assert.Equal(t, 2, session.readCount(), "each distinct scope reads once")
+	first := readInventory(t, newTestClient(t, store, "default", hd, domain.FuzzyMatching{}))
+	second := readInventory(t, newTestClient(t, store, "default-4k", uhd, domain.FuzzyMatching{}))
+	assert.Equal(t, 2, session.readCount())
+	assert.Same(t, releaseOf(t, first, sharedName), releaseOf(t, second, sharedName))
+	log.Events(t).RequireField(t, "client inventory ready", "clientname", "default")
 	log.Events(t).RequireField(t, "client inventory ready", "clientname", "default-4k")
 }
 

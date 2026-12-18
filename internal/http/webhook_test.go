@@ -1254,7 +1254,7 @@ func TestImportEndpoint_RebuildsUnavailableOrInvalidPlans(t *testing.T) {
 		require.Equal(t, 1, f.torrentClient.ImportCalls)
 	})
 
-	t.Run("client configuration changed", func(t *testing.T) {
+	t.Run("client import policy changed", func(t *testing.T) {
 		f := newProcessorHTTPFixture(t, fixtureOptions{packEpisodes: 1, clientEpisodes: 1, threshold: 0})
 		require.Equal(t, domain.StatusSuccessfulMatch.Code(), f.postJSON(t, "/api/match", f.packPayload()).Code)
 
@@ -1266,7 +1266,24 @@ func TestImportEndpoint_RebuildsUnavailableOrInvalidPlans(t *testing.T) {
 
 		res := f.postJSON(t, "/api/import", f.packPayload())
 		require.Equal(t, domain.StatusSuccessfulHardlink.Code(), res.Code)
-		require.Equal(t, 2, f.torrentClient.TorrentCalls, "client changes must refresh the inventory")
+		require.Equal(t, 1, f.torrentClient.TorrentCalls, "import policy changes reuse the cached inventory")
+		require.Equal(t, 2, f.torrentClient.FileCalls, "client changes must rebuild the exact plan")
+		require.Equal(t, 1, f.torrentClient.ImportCalls)
+	})
+
+	t.Run("client inventory scope changed", func(t *testing.T) {
+		f := newProcessorHTTPFixture(t, fixtureOptions{packEpisodes: 1, clientEpisodes: 1, threshold: 0})
+		require.Equal(t, domain.StatusSuccessfulMatch.Code(), f.postJSON(t, "/api/match", f.packPayload()).Code)
+
+		changed := f.config.Snapshot()
+		changedClient := changed.Clients["default"].Clone()
+		changedClient.Inventory.IncludeCategories = []string{"tv-hd"}
+		changed.Clients = map[string]*domain.Client{"default": &changedClient}
+		f.config.Store(changed)
+
+		res := f.postJSON(t, "/api/import", f.packPayload())
+		require.Equal(t, domain.StatusSuccessfulHardlink.Code(), res.Code)
+		require.Equal(t, 2, f.torrentClient.TorrentCalls, "inventory scope changes must refresh the inventory")
 		require.Equal(t, 2, f.torrentClient.FileCalls, "client changes must rebuild the exact plan")
 		require.Equal(t, 1, f.torrentClient.ImportCalls)
 	})

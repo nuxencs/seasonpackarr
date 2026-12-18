@@ -349,3 +349,113 @@ func TestNew_CreatesTransmissionClient(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, c)
 }
+
+func TestConnectionKeyOf(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		a, b domain.Client
+		same bool
+	}{
+		{
+			name: "qBittorrent same host and auth with different import policy and scope",
+			a: domain.Client{
+				Host: "qbit", Port: 8080, Username: "admin", Password: "secret",
+				Import:        domain.ImportPolicy{Category: "tv-hd", Tags: []string{"hd"}},
+				Inventory:     domain.InventoryScope{IncludeCategories: []string{"tv-hd"}},
+				SourceFolders: []string{"/data/hd"},
+			},
+			b: domain.Client{
+				Type: "qbittorrent", Host: "http://QBIT:8080/", Username: "admin", Password: "secret",
+				Import:        domain.ImportPolicy{Category: "tv-uhd", Tags: []string{"4k"}},
+				Inventory:     domain.InventoryScope{IncludeCategories: []string{"tv-uhd"}},
+				SourceFolders: []string{"/data/4k"},
+			},
+			same: true,
+		},
+		{
+			name: "qBittorrent apiKey ignores username and password",
+			a:    domain.Client{Type: "qbittorrent", Host: "qbit", Port: 8080, APIKey: "k1", Username: "admin", Password: "old"},
+			b:    domain.Client{Type: "qbittorrent", Host: "qbit", Port: 8080, APIKey: "k1"},
+			same: true,
+		},
+		{
+			name: "qBittorrent different apiKey",
+			a:    domain.Client{Type: "qbittorrent", Host: "qbit", Port: 8080, APIKey: "k1"},
+			b:    domain.Client{Type: "qbittorrent", Host: "qbit", Port: 8080, APIKey: "k2"},
+		},
+		{
+			name: "qBittorrent different password",
+			a:    domain.Client{Type: "qbittorrent", Host: "qbit", Port: 8080, Username: "admin", Password: "one"},
+			b:    domain.Client{Type: "qbittorrent", Host: "qbit", Port: 8080, Username: "admin", Password: "two"},
+		},
+		{
+			name: "qBittorrent qui proxy trailing slash matches",
+			a:    domain.Client{Type: "qbittorrent", Host: "http://qui:7476/proxy/abc"},
+			b:    domain.Client{Type: "qbittorrent", Host: "http://qui:7476/proxy/abc/"},
+			same: true,
+		},
+		{
+			name: "qBittorrent different qui proxy key",
+			a:    domain.Client{Type: "qbittorrent", Host: "http://qui:7476/proxy/abc"},
+			b:    domain.Client{Type: "qbittorrent", Host: "http://qui:7476/proxy/def"},
+		},
+		{
+			name: "qBittorrent different host query",
+			a:    domain.Client{Type: "qbittorrent", Host: "http://qbit:8080?token=a"},
+			b:    domain.Client{Type: "qbittorrent", Host: "http://qbit:8080?token=b"},
+		},
+		{
+			name: "qBittorrent different host userinfo",
+			a:    domain.Client{Type: "qbittorrent", Host: "http://u1:p@qbit:8080"},
+			b:    domain.Client{Type: "qbittorrent", Host: "http://u2:p@qbit:8080"},
+		},
+		{
+			name: "Transmission host credentials match username and password settings",
+			a:    domain.Client{Type: "transmission", Host: "http://rpc:secret@tx:9091/custom"},
+			b:    domain.Client{Type: "transmission", Host: "tx", Port: 9091, Username: "rpc", Password: "secret"},
+			same: true,
+		},
+		{
+			name: "Transmission different credentials",
+			a:    domain.Client{Type: "transmission", Host: "tx", Port: 9091, Username: "rpc", Password: "one"},
+			b:    domain.Client{Type: "transmission", Host: "tx", Port: 9091, Username: "rpc", Password: "two"},
+		},
+		{
+			name: "Transmission different host query",
+			a:    domain.Client{Type: "transmission", Host: "http://proxy?token=a"},
+			b:    domain.Client{Type: "transmission", Host: "http://proxy?token=b"},
+		},
+		{
+			name: "Deluge alias and default port match",
+			a:    domain.Client{Type: "deluge", Host: "deluge", Username: "u", Password: "p", Import: domain.ImportPolicy{SavePath: "/a"}},
+			b:    domain.Client{Type: "deluge-v2", Host: "deluge", Port: 58846, Username: "u", Password: "p", Import: domain.ImportPolicy{SavePath: "/b"}},
+			same: true,
+		},
+		{
+			name: "Deluge v1 and v2 differ",
+			a:    domain.Client{Type: "deluge-v1", Host: "deluge", Port: 58846, Username: "u", Password: "p"},
+			b:    domain.Client{Type: "deluge-v2", Host: "deluge", Port: 58846, Username: "u", Password: "p"},
+		},
+		{
+			name: "Deluge different password",
+			a:    domain.Client{Type: "deluge-v2", Host: "deluge", Port: 58846, Username: "u", Password: "one"},
+			b:    domain.Client{Type: "deluge-v2", Host: "deluge", Port: 58846, Username: "u", Password: "two"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ka, kb := ConnectionKeyOf(tt.a), ConnectionKeyOf(tt.b)
+			assert.Equal(t, EndpointOf(tt.a), ka.Endpoint())
+			assert.Equal(t, EndpointOf(tt.b), kb.Endpoint())
+			if tt.same {
+				assert.Equal(t, ka, kb)
+			} else {
+				assert.NotEqual(t, ka, kb)
+			}
+		})
+	}
+}

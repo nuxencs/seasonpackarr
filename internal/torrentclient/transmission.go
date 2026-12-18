@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,6 +63,16 @@ func newTransmissionClient(ctx context.Context, client *domain.Client) (*transmi
 		c:      c,
 		policy: client.Import,
 	}, nil
+}
+
+// Bind returns a lightweight Transmission adapter sharing the underlying RPC
+// client and session with t while applying policy.
+func (t *transmissionClient) Bind(policy domain.ImportPolicy, _ domain.InventoryScope) TorrentClient {
+	policy.Tags = slices.Clone(policy.Tags)
+	return &transmissionClient{
+		c:      t.c,
+		policy: policy,
+	}
 }
 
 // buildTransmissionURL builds the Transmission RPC endpoint URL and returns the

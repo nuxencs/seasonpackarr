@@ -126,6 +126,30 @@ func newQbitClient(ctx context.Context, client *domain.Client) (*qbitClient, err
 	}, nil
 }
 
+// Bind returns a lightweight qBittorrent adapter sharing the underlying API
+// session and incremental SyncManager with q while applying policy and scope.
+func (q *qbitClient) Bind(policy domain.ImportPolicy, scope domain.InventoryScope) TorrentClient {
+	policy.Tags = slices.Clone(policy.Tags)
+	return &qbitClient{
+		c:                    q.c,
+		sync:                 q.sync,
+		policy:               policy,
+		scope:                scope.Clone(),
+		inventoryReadWorkers: q.inventoryReadWorkers,
+		findTimeout:          q.findTimeout,
+		pollInterval:         q.pollInterval,
+	}
+}
+
+// PruneScopes drops cached per-scope torrent slices from the shared SyncManager
+// for scopes that no configured client on this connection still uses.
+func (q *qbitClient) PruneScopes(active map[string]struct{}) {
+	if q.sync == nil {
+		return
+	}
+	q.sync.pruneScopes(active)
+}
+
 // canUseQbitSync reports whether the client configuration is likely to own its
 // own qBittorrent WebUI sync session. A credential-less URL with a non-empty
 // path (such as a qui proxy key path "/proxy/<key>") shares the proxy's
@@ -242,8 +266,20 @@ type qbitTorrentMeta struct {
 	tags     string
 }
 
+// qbitScopeCache holds the last filtered torrent list and monotonic version
+// for one InventoryScope sharing a qbitSync session.
+type qbitScopeCache struct {
+	torrents    []Torrent
+	version     uint64
+	metaVersion uint64
+	subcats     bool
+	valid       bool
+}
+
 // qbitSync tracks qBittorrent torrents incrementally via sync/maindata so each
-// inventory refresh after the first fetches only deltas. If the server does not
+// inventory refresh after the first fetches only deltas. Multiple qbitClient
+// views on the same ConnectionKey share one qbitSync and filter the single
+// SyncSnapshot locally for their own InventoryScope. If the server does not
 // support sync/maindata or shares its upstream sync session with another poller,
 // qbitSync disables itself and qbitClient falls back to torrents/info.
 type qbitSync struct {
@@ -265,11 +301,15 @@ type qbitSync struct {
 	metaVersion            uint64
 	prevMeta               map[string]qbitTorrentMeta
 
-	cachedTorrents    []Torrent
-	cachedVersion     uint64
-	cachedMetaVersion uint64
-	cachedSubcats     bool
-	hasCached         bool
+	// scopes caches filtered torrents and monotonic versions per InventoryScope.Key().
+	// nextVersion is monotonic across the lifetime of qbitSync so a pruned and
+	// recreated scope never reuses a version token held by inventory.Store.
+	// activeScopes tracks the scopes kept by the last pruneScopes call so an old
+	// in-flight view cannot re-insert a removed scope into scopes.
+	// Guarded by mu.
+	scopes       map[string]*qbitScopeCache
+	activeScopes map[string]struct{}
+	nextVersion  uint64
 }
 
 func newQbitSync(client *qbittorrent.Client, redact func(error) error) *qbitSync {
@@ -362,13 +402,25 @@ func (s *qbitSync) rebuildMetaLocked(snap *qbittorrent.SyncSnapshot) {
 func (s *qbitSync) disableLocked() {
 	s.disabled = true
 	s.sm = nil
-	s.cachedTorrents = nil
-	s.cachedVersion = 0
-	s.cachedMetaVersion = 0
-	s.hasCached = false
+	s.scopes = nil
+	s.activeScopes = nil
 	s.cbMu.Lock()
 	s.prevMeta = nil
 	s.cbMu.Unlock()
+}
+
+func (s *qbitSync) pruneScopes(active map[string]struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	copied := make(map[string]struct{}, len(active))
+	for key := range active {
+		copied[key] = struct{}{}
+	}
+	s.activeScopes = copied
+	maps.DeleteFunc(s.scopes, func(key string, _ *qbitScopeCache) bool {
+		_, ok := copied[key]
+		return !ok
+	})
 }
 
 // sync refreshes the SyncManager and returns the scoped torrents. usedSync is
@@ -439,21 +491,38 @@ func (s *qbitSync) sync(ctx context.Context, q *qbitClient, sinceVersion uint64)
 		return filtered, 0, true, true, nil
 	}
 
-	if !s.hasCached || metaVersion != s.cachedMetaVersion || includeSubcats != s.cachedSubcats {
-		next := q.filterSyncSnapshot(snap, includeSubcats)
-		if !s.hasCached || !slices.Equal(s.cachedTorrents, next) {
-			s.cachedTorrents = next
-			s.cachedVersion++
+	scopeKey := q.scope.Key()
+	if s.activeScopes != nil {
+		if _, active := s.activeScopes[scopeKey]; !active {
+			// Serve old views without caching a scope that clean-up removed.
+			return q.filterSyncSnapshot(snap, includeSubcats), 0, true, true, nil
 		}
-		s.cachedMetaVersion = metaVersion
-		s.cachedSubcats = includeSubcats
-		s.hasCached = true
+	}
+	if s.scopes == nil {
+		s.scopes = make(map[string]*qbitScopeCache)
+	}
+	sc := s.scopes[scopeKey]
+	if sc == nil {
+		sc = &qbitScopeCache{}
+		s.scopes[scopeKey] = sc
 	}
 
-	if sinceVersion != 0 && sinceVersion == s.cachedVersion {
-		return nil, s.cachedVersion, false, true, nil
+	if !sc.valid || metaVersion != sc.metaVersion || includeSubcats != sc.subcats {
+		next := q.filterSyncSnapshot(snap, includeSubcats)
+		if !sc.valid || !slices.Equal(sc.torrents, next) {
+			sc.torrents = next
+			s.nextVersion++
+			sc.version = s.nextVersion
+		}
+		sc.metaVersion = metaVersion
+		sc.subcats = includeSubcats
+		sc.valid = true
 	}
-	return s.cachedTorrents, s.cachedVersion, true, true, nil
+
+	if sinceVersion != 0 && sinceVersion == sc.version {
+		return nil, sc.version, false, true, nil
+	}
+	return sc.torrents, sc.version, true, true, nil
 }
 
 // isQbitSyncUnsupported reports whether a sync/maindata error indicates that
