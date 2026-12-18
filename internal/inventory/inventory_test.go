@@ -577,6 +577,86 @@ func TestStore_DeduplicatesConcurrentConnectsOnSameConnectionKey(t *testing.T) {
 	})
 }
 
+func TestStore_SharesConnectFailureAcrossWaitingCallersAndRecovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, proceed := make(chan struct{}), make(chan struct{})
+		connects := 0
+		connectErr := errors.New("connection refused")
+		store := New(func(context.Context, *domain.Client) (torrentclient.TorrentClient, error) {
+			connects++
+			if connects == 1 {
+				close(started)
+				<-proceed
+				return nil, connectErr
+			}
+			return &fakeSharedSession{}, nil
+		}, loggertest.New())
+
+		cfg := configWith(map[string]*domain.Client{
+			"default":    {Type: "qbittorrent", Host: "qbit", Port: 8080, Import: domain.ImportPolicy{Category: "tv-hd"}},
+			"default-4k": {Type: "qbittorrent", Host: "qbit", Port: 8080, Import: domain.ImportPolicy{Category: "tv-uhd"}},
+		})
+
+		var (
+			wg         sync.WaitGroup
+			err1, err2 error
+		)
+		wg.Go(func() { _, err1 = store.Client(t.Context(), "default", cfg) })
+		<-started
+		wg.Go(func() { _, err2 = store.Client(t.Context(), "default-4k", cfg) })
+		synctest.Wait()
+		close(proceed)
+		wg.Wait()
+
+		require.ErrorIs(t, err1, connectErr)
+		require.ErrorIs(t, err2, connectErr)
+		assert.Equal(t, 1, connects, "waiters share the failed attempt instead of retrying serially")
+
+		// A later request recovers once the client comes back.
+		recovered, err := store.Client(t.Context(), "default", cfg)
+		require.NoError(t, err)
+		require.NotNil(t, recovered)
+		assert.Equal(t, 2, connects)
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		connects := 0
+		store := New(func(ctx context.Context, _ *domain.Client) (torrentclient.TorrentClient, error) {
+			connects++
+			if connects == 1 {
+				close(started)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return &fakeSharedSession{}, nil
+		}, loggertest.New())
+
+		cfg := configWith(map[string]*domain.Client{
+			"default":    {Type: "qbittorrent", Host: "qbit", Port: 8080, Import: domain.ImportPolicy{Category: "tv-hd"}},
+			"default-4k": {Type: "qbittorrent", Host: "qbit", Port: 8080, Import: domain.ImportPolicy{Category: "tv-uhd"}},
+		})
+
+		firstCtx, cancelFirst := context.WithCancel(t.Context())
+		var (
+			wg         sync.WaitGroup
+			err1, err2 error
+			uhd        *Client
+		)
+		wg.Go(func() { _, err1 = store.Client(firstCtx, "default", cfg) })
+		<-started
+		wg.Go(func() { uhd, err2 = store.Client(t.Context(), "default-4k", cfg) })
+		synctest.Wait()
+		cancelFirst()
+		wg.Wait()
+
+		require.ErrorIs(t, err1, context.Canceled)
+		require.NoError(t, err2, "a healthy waiter retries when the connecting caller's context was canceled")
+		require.NotNil(t, uhd)
+		assert.Equal(t, 2, connects)
+	})
+}
+
 func TestInventory_SharesSlotAcrossClientsWithSameConnectionAndScope(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const name = "Series.S01E01.1080p.WEB-DL-GRP"

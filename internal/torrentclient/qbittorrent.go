@@ -302,8 +302,11 @@ type qbitSync struct {
 	prevMeta               map[string]qbitTorrentMeta
 
 	// scopes caches filtered torrents and monotonic versions per InventoryScope.Key().
+	// nextVersion is monotonic across the lifetime of qbitSync so a pruned and
+	// recreated scope never reuses a version token held by inventory.Store.
 	// Guarded by mu.
-	scopes map[string]*qbitScopeCache
+	scopes      map[string]*qbitScopeCache
+	nextVersion uint64
 }
 
 func newQbitSync(client *qbittorrent.Client, redact func(error) error) *qbitSync {
@@ -493,7 +496,8 @@ func (s *qbitSync) sync(ctx context.Context, q *qbitClient, sinceVersion uint64)
 		next := q.filterSyncSnapshot(snap, includeSubcats)
 		if !sc.valid || !slices.Equal(sc.torrents, next) {
 			sc.torrents = next
-			sc.version++
+			s.nextVersion++
+			sc.version = s.nextVersion
 		}
 		sc.metaVersion = metaVersion
 		sc.subcats = includeSubcats

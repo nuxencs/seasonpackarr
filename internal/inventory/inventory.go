@@ -57,7 +57,7 @@ type Store struct {
 	// for adapters that implement torrentclient.SharedTorrentClient.
 	shared map[torrentclient.ConnectionKey]*sharedSession
 	// connecting deduplicates concurrent connects to the same ConnectionKey.
-	connecting map[torrentclient.ConnectionKey]chan struct{}
+	connecting map[torrentclient.ConnectionKey]*connectAttempt
 	// inventories caches the torrent inventory per (ConnectionKey, scope) so
 	// clients on the same connection and scope share one 30s TTL slot.
 	inventories map[inventorySlotKey]*slot
@@ -87,6 +87,12 @@ type Store struct {
 type sharedSession struct {
 	id      uint64
 	adapter torrentclient.SharedTorrentClient
+}
+
+type connectAttempt struct {
+	done         chan struct{}
+	err          error
+	callerCtxErr bool
 }
 
 type connection struct {
@@ -163,7 +169,7 @@ func New(connect ConnectFunc, log logger.Logger) *Store {
 		log:         log,
 		connections: make(map[string]connection),
 		shared:      make(map[torrentclient.ConnectionKey]*sharedSession),
-		connecting:  make(map[torrentclient.ConnectionKey]chan struct{}),
+		connecting:  make(map[torrentclient.ConnectionKey]*connectAttempt),
 		inventories: make(map[inventorySlotKey]*slot),
 		parsed:      make(map[parsedNamesKey]parsedNames),
 		folderScans: make(map[string]folderScan),
@@ -214,20 +220,23 @@ func (s *Store) Client(ctx context.Context, name string, cfg domain.Config) (*Cl
 			s.mu.Unlock()
 			return s.newClientHandle(name, cfg, cached), nil
 		}
-		if wait, ok := s.connecting[connKey]; ok {
+		if attempt, ok := s.connecting[connKey]; ok {
 			s.mu.Unlock()
 			select {
-			case <-wait:
+			case <-attempt.done:
+				if attempt.err != nil && !attempt.callerCtxErr {
+					return nil, attempt.err
+				}
 				continue
 			case <-ctx.Done():
 				return nil, fmt.Errorf("failed to create torrent client: %w", ctx.Err())
 			}
 		}
-		done := make(chan struct{})
-		s.connecting[connKey] = done
+		attempt := &connectAttempt{done: make(chan struct{})}
+		s.connecting[connKey] = attempt
 		s.mu.Unlock()
 
-		cached, err := s.connectAndStore(ctx, name, config, connKey, done)
+		cached, err := s.connectAndStore(ctx, name, config, connKey, attempt)
 		if err != nil {
 			return nil, err
 		}
@@ -235,7 +244,7 @@ func (s *Store) Client(ctx context.Context, name string, cfg domain.Config) (*Cl
 	}
 }
 
-func (s *Store) connectAndStore(ctx context.Context, name string, config *domain.Client, connKey torrentclient.ConnectionKey, done chan struct{}) (connection, error) {
+func (s *Store) connectAndStore(ctx context.Context, name string, config *domain.Client, connKey torrentclient.ConnectionKey, attempt *connectAttempt) (connection, error) {
 	var (
 		adapter torrentclient.TorrentClient
 		err     error
@@ -245,7 +254,7 @@ func (s *Store) connectAndStore(ctx context.Context, name string, config *domain
 		if !stored {
 			s.mu.Lock()
 			delete(s.connecting, connKey)
-			close(done)
+			close(attempt.done)
 			s.mu.Unlock()
 		}
 	}()
@@ -253,7 +262,10 @@ func (s *Store) connectAndStore(ctx context.Context, name string, config *domain
 	// Connect without the lock, because a login can take long.
 	adapter, err = s.connect(ctx, config)
 	if err != nil {
-		return connection{}, fmt.Errorf("failed to create torrent client: %w", err)
+		wrapped := fmt.Errorf("failed to create torrent client: %w", err)
+		attempt.err = wrapped
+		attempt.callerCtxErr = ctx.Err() != nil
+		return connection{}, wrapped
 	}
 
 	s.mu.Lock()
@@ -278,7 +290,7 @@ func (s *Store) connectAndStore(ctx context.Context, name string, config *domain
 	}
 	s.connections[name] = cached
 	delete(s.connecting, connKey)
-	close(done)
+	close(attempt.done)
 	stored = true
 	s.mu.Unlock()
 	return cached, nil

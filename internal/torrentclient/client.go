@@ -392,17 +392,15 @@ func ConnectionKeyOf(client domain.Client) ConnectionKey {
 			hasAuth:  client.Username != "" || client.Password != "",
 		}
 	case "transmission":
-		if _, creds, err := buildTransmissionURL(&client); err == nil {
+		if addr, creds, err := buildTransmissionURL(&client); err == nil {
+			key := ConnectionKey{endpoint: ep, rawQuery: addr.RawQuery}
 			if creds != nil {
 				pw, _ := creds.Password()
-				return ConnectionKey{
-					endpoint: ep,
-					username: creds.Username(),
-					password: pw,
-					hasAuth:  true,
-				}
+				key.username = creds.Username()
+				key.password = pw
+				key.hasAuth = true
 			}
-			return ConnectionKey{endpoint: ep}
+			return key
 		}
 	case "deluge-v1", "deluge-v2":
 		return ConnectionKey{

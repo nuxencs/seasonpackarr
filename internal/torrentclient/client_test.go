@@ -423,6 +423,11 @@ func TestConnectionKeyOf(t *testing.T) {
 			b:    domain.Client{Type: "transmission", Host: "tx", Port: 9091, Username: "rpc", Password: "two"},
 		},
 		{
+			name: "Transmission different host query",
+			a:    domain.Client{Type: "transmission", Host: "http://proxy?token=a"},
+			b:    domain.Client{Type: "transmission", Host: "http://proxy?token=b"},
+		},
+		{
 			name: "Deluge alias and default port match",
 			a:    domain.Client{Type: "deluge", Host: "deluge", Username: "u", Password: "p", Import: domain.ImportPolicy{SavePath: "/a"}},
 			b:    domain.Client{Type: "deluge-v2", Host: "deluge", Port: 58846, Username: "u", Password: "p", Import: domain.ImportPolicy{SavePath: "/b"}},
