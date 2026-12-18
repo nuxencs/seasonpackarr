@@ -88,6 +88,111 @@ func BenchmarkQbitGetTorrents(b *testing.B) {
 	}
 }
 
+// BenchmarkQbitGetTorrentsSync benchmarks incremental sync/maindata refreshes
+// over the same 5,341-torrent inventory as BenchmarkQbitGetTorrents.
+func BenchmarkQbitGetTorrentsSync(b *testing.B) {
+	for _, latency := range []time.Duration{0, 5 * time.Millisecond} {
+		for _, mode := range []struct {
+			name        string
+			changing    int
+			renameFirst bool
+		}{
+			{name: "unchanged", changing: 0},
+			{name: "50_active_speeds", changing: 50},
+			{name: "1_renamed", changing: 1, renameFirst: true},
+		} {
+			b.Run(fmt.Sprintf("latency=%s/%s", latency, mode.name), func(b *testing.B) {
+				server := newBenchmarkQbitSyncServer(b, latency, mode.changing, mode.renameFirst)
+				client, err := newQbitClient(b.Context(), &domain.Client{Type: "qbittorrent", Host: server.URL})
+				if err != nil {
+					b.Fatal(err)
+				}
+				// Prime the initial rid=0 full sync outside the timed loop.
+				_, version, _, err := client.GetTorrentsSince(b.Context(), 0)
+				if err != nil {
+					b.Fatal(err)
+				}
+				server.sent.Store(0)
+				b.ReportAllocs()
+				b.ResetTimer()
+
+				for b.Loop() {
+					torrents, nextVersion, changed, err := client.GetTorrentsSince(b.Context(), version)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if changed {
+						benchmarkTorrentsSink = torrents
+						version = nextVersion
+					}
+				}
+				b.ReportMetric(float64(server.sent.Load())/float64(b.N)/1e6, "MB-read/op")
+			})
+		}
+	}
+}
+
+func newBenchmarkQbitSyncServer(b *testing.B, latency time.Duration, changing int, renameFirst bool) *benchmarkQbitServer {
+	b.Helper()
+	torrents := make(map[string]qbittorrent.Torrent, 5341)
+	var hashes []string
+	for _, category := range benchmarkInventoryCategories {
+		for index := range category.count {
+			t := benchmarkQbitTorrent(len(torrents), index, category.name, category.tags)
+			torrents[t.Hash] = t
+			hashes = append(hashes, t.Hash)
+		}
+	}
+	fullBody, err := json.Marshal(map[string]any{
+		"rid":         1,
+		"full_update": true,
+		"torrents":    torrents,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	var rid atomic.Int64
+	rid.Store(1)
+	server := &benchmarkQbitServer{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v2/app/webapiVersion", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("2.11.4"))
+	})
+	mux.HandleFunc("GET /api/v2/sync/maindata", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(latency)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("rid") == "0" {
+			server.sent.Add(int64(len(fullBody)))
+			_, _ = w.Write(fullBody)
+			return
+		}
+		nextRid := rid.Add(1)
+		delta := map[string]any{"rid": nextRid}
+		if changing > 0 {
+			updates := make(map[string]any, changing)
+			for i := range min(changing, len(hashes)) {
+				u := map[string]any{"dlspeed": nextRid * 1000, "upspeed": nextRid * 500}
+				if renameFirst && i == 0 {
+					u["name"] = fmt.Sprintf("Show.0000.S01E01.v%d.1080p.WEB-DL-RlsGrp", nextRid)
+				}
+				updates[hashes[i]] = u
+			}
+			delta["torrents"] = updates
+		}
+		body, err := json.Marshal(delta)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		server.sent.Add(int64(len(body)))
+		_, _ = w.Write(body)
+	})
+	server.Server = httptest.NewServer(mux)
+	b.Cleanup(server.Close)
+	return server
+}
+
 type benchmarkQbitServer struct {
 	*httptest.Server
 	sent atomic.Int64

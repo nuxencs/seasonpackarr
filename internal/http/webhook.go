@@ -4,10 +4,13 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,10 +147,6 @@ func (h *webhookHandler) importPack(c *gin.Context) {
 	c.String(outcome.Status.Code(), outcome.Status.String())
 }
 
-// webhookKeys are the keys of webhookRequest. Like the decode, the check of
-// a key ignores letter case, so clientName stays a valid key.
-var webhookKeys = []string{"name", "torrent", "clientname"}
-
 // decodeRequest reads the payload and returns it with the logger of the
 // request. An empty client name becomes "default". A payload that it cannot
 // decode gives an outcome with status 470, an empty request, and the handler
@@ -155,23 +154,12 @@ var webhookKeys = []string{"name", "torrent", "clientname"}
 // gives status 470 and a request with only the release name, so the request
 // never goes to the client "default" by mistake.
 func (h *webhookHandler) decodeRequest(c *gin.Context) (webhookRequest, zerolog.Logger, seasonpack.Outcome) {
-	var req webhookRequest
-	var keys map[string]json.RawMessage
-	// The decoder reads only the first JSON value, so a long tail after it is never buffered.
-	var value json.RawMessage
-	err := json.NewDecoder(c.Request.Body).Decode(&value)
-	if err == nil {
-		err = json.Unmarshal(value, &req)
-	}
-	if err == nil {
-		// The decode of req succeeded, so the value is an object or null.
-		err = json.Unmarshal(value, &keys)
-	}
+	req, unknown, err := decodeWebhookBody(c.Request.Body)
 	if err != nil {
 		h.log.Error().Err(err).Msgf("%s", domain.StatusDecodingError)
 		return webhookRequest{}, h.log, seasonpack.Outcome{Status: domain.StatusDecodingError, Err: err}
 	}
-	if err := unknownKeysError(keys); err != nil {
+	if err := unknownKeysError(unknown); err != nil {
 		log := h.log.With().Str("release", req.Name).Logger()
 		log.Error().Err(err).Msgf("%s", domain.StatusDecodingError)
 		return webhookRequest{Name: req.Name}, log, seasonpack.Outcome{Status: domain.StatusDecodingError, Err: err}
@@ -184,19 +172,96 @@ func (h *webhookHandler) decodeRequest(c *gin.Context) (webhookRequest, zerolog.
 	return req, log, seasonpack.Outcome{}
 }
 
-// unknownKeysError names each key of the payload that is not in webhookKeys.
-// It names only keys, never a value.
-func unknownKeysError(keys map[string]json.RawMessage) error {
-	var unknown []string
-	for key := range keys {
-		if !slices.ContainsFunc(webhookKeys, func(known string) bool { return strings.EqualFold(known, key) }) {
+// decodeWebhookBody streams the first JSON value from r in a single pass so
+// large torrent payloads are not scanned three times and any trailing bytes
+// after the object are never buffered.
+func decodeWebhookBody(r io.Reader) (webhookRequest, []string, error) {
+	dec := jsontext.NewDecoder(r, jsontext.AllowDuplicateNames(true))
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return webhookRequest{}, nil, err
+	}
+	if tok.Kind() == 'n' {
+		return webhookRequest{}, nil, nil
+	}
+	if tok.Kind() != '{' {
+		return webhookRequest{}, nil, fmt.Errorf("cannot decode webhook request: expected JSON object, got %s", tok.Kind())
+	}
+
+	var (
+		req     webhookRequest
+		unknown []string
+	)
+	for dec.PeekKind() != '}' {
+		keyTok, err := dec.ReadToken()
+		if err != nil {
+			return webhookRequest{}, nil, err
+		}
+		key := keyTok.String()
+		switch {
+		case strings.EqualFold(key, "name"):
+			val, err := decodeJSONStringOrNull(dec, "name")
+			if err != nil {
+				return webhookRequest{}, nil, err
+			}
+			if val.set {
+				req.Name = val.value
+			}
+		case strings.EqualFold(key, "clientname"):
+			val, err := decodeJSONStringOrNull(dec, "clientname")
+			if err != nil {
+				return webhookRequest{}, nil, err
+			}
+			if val.set {
+				req.ClientName = val.value
+			}
+		case strings.EqualFold(key, "torrent"):
+			raw, err := dec.ReadValue()
+			if err != nil {
+				return webhookRequest{}, nil, err
+			}
+			req.Torrent = bytes.Clone(raw)
+		default:
 			unknown = append(unknown, strconv.Quote(key))
+			if err := dec.SkipValue(); err != nil {
+				return webhookRequest{}, nil, err
+			}
 		}
 	}
+	if _, err := dec.ReadToken(); err != nil {
+		return webhookRequest{}, nil, err
+	}
+	return req, unknown, nil
+}
+
+type optionalJSONString struct {
+	value string
+	set   bool
+}
+
+func decodeJSONStringOrNull(dec *jsontext.Decoder, field string) (optionalJSONString, error) {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return optionalJSONString{}, err
+	}
+	switch tok.Kind() {
+	case 'n':
+		return optionalJSONString{}, nil
+	case '"':
+		return optionalJSONString{value: tok.String(), set: true}, nil
+	default:
+		return optionalJSONString{}, fmt.Errorf("cannot decode field %q: expected string, got %s", field, tok.Kind())
+	}
+}
+
+// unknownKeysError names each quoted unknown key of the payload.
+// It names only keys, never a value.
+func unknownKeysError(unknown []string) error {
 	if len(unknown) == 0 {
 		return nil
 	}
 	slices.Sort(unknown)
+	unknown = slices.Compact(unknown)
 	noun := "key"
 	if len(unknown) > 1 {
 		noun = "keys"

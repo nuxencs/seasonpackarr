@@ -69,7 +69,7 @@ type fakeQbitAPI struct {
 	maxFileReads   int
 }
 
-func (f *fakeQbitAPI) GetTorrents(o qbittorrent.TorrentFilterOptions) ([]qbittorrent.Torrent, error) {
+func (f *fakeQbitAPI) GetTorrentsCtx(_ context.Context, o qbittorrent.TorrentFilterOptions) ([]qbittorrent.Torrent, error) {
 	if len(o.Hashes) == 0 {
 		f.inventoryMu.Lock()
 		if err := f.inventoryErr[o.Category]; err != nil {
@@ -118,7 +118,7 @@ func (f *fakeQbitAPI) supportsTagFilter() bool {
 	return f.apiVersion == "" || !semver.MustParse(f.apiVersion).LessThan(semver.MustParse("2.8.4"))
 }
 
-func (f *fakeQbitAPI) RequiresMinVersion(minVersion *semver.Version) (bool, error) {
+func (f *fakeQbitAPI) RequiresMinVersionCtx(_ context.Context, minVersion *semver.Version) (bool, error) {
 	if f.versionErr != nil {
 		return false, f.versionErr
 	}
@@ -136,7 +136,7 @@ func qbitFilterMatches(o qbittorrent.TorrentFilterOptions, t qbittorrent.Torrent
 	return o.Tag == "" || slices.ContainsFunc(strings.Split(t.Tags, ","), func(tag string) bool { return strings.TrimSpace(tag) == o.Tag })
 }
 
-func (f *fakeQbitAPI) GetFilesInformation(hash string) (*qbittorrent.TorrentFiles, error) {
+func (f *fakeQbitAPI) GetFilesInformationCtx(_ context.Context, hash string) (*qbittorrent.TorrentFiles, error) {
 	f.fileMu.Lock()
 	f.activeFileRead++
 	f.maxFileReads = max(f.maxFileReads, f.activeFileRead)
@@ -156,36 +156,36 @@ func (f *fakeQbitAPI) GetFilesInformation(hash string) (*qbittorrent.TorrentFile
 	return &files, nil
 }
 
-func (f *fakeQbitAPI) AddTorrentFromMemory(buf []byte, options map[string]string) (*qbittorrent.TorrentAddResponse, error) {
+func (f *fakeQbitAPI) AddTorrentFromMemoryCtx(_ context.Context, buf []byte, options map[string]string) (*qbittorrent.TorrentAddResponse, error) {
 	f.addBytes = append([]byte(nil), buf...)
 	f.addOptions = make(map[string]string, len(options))
 	maps.Copy(f.addOptions, options)
 	return &qbittorrent.TorrentAddResponse{}, nil
 }
 
-func (f *fakeQbitAPI) GetCategories() (map[string]qbittorrent.Category, error) {
+func (f *fakeQbitAPI) GetCategoriesCtx(_ context.Context) (map[string]qbittorrent.Category, error) {
 	return f.categories, f.categoryErr
 }
 
-func (f *fakeQbitAPI) GetDefaultSavePath() (string, error) {
+func (f *fakeQbitAPI) GetDefaultSavePathCtx(_ context.Context) (string, error) {
 	return f.defaultSave, f.defaultErr
 }
 
-func (f *fakeQbitAPI) GetAppPreferences() (qbittorrent.AppPreferences, error) {
+func (f *fakeQbitAPI) GetAppPreferencesCtx(_ context.Context) (qbittorrent.AppPreferences, error) {
 	return f.preferences, f.prefsErr
 }
 
-func (f *fakeQbitAPI) Recheck(hashes []string) error {
+func (f *fakeQbitAPI) RecheckCtx(_ context.Context, hashes []string) error {
 	f.recheckCalls = append(f.recheckCalls, append([]string(nil), hashes...))
 	return nil
 }
 
-func (f *fakeQbitAPI) Stop(hashes []string) error {
+func (f *fakeQbitAPI) StopCtx(_ context.Context, hashes []string) error {
 	f.stopCalls = append(f.stopCalls, append([]string(nil), hashes...))
 	return nil
 }
 
-func (f *fakeQbitAPI) Resume(hashes []string) error {
+func (f *fakeQbitAPI) ResumeCtx(_ context.Context, hashes []string) error {
 	f.resumeCalls = append(f.resumeCalls, append([]string(nil), hashes...))
 	return nil
 }

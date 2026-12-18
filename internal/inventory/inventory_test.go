@@ -374,3 +374,75 @@ func TestInventory_NameThatRepeatsInOneScanIsParsedOnce(t *testing.T) {
 	require.Len(t, crossSeeds, 2)
 	assert.Same(t, crossSeeds[0].Release, crossSeeds[1].Release)
 }
+
+func TestInventory_ParallelColdParseKeepsSharedReleasePointers(t *testing.T) {
+	const repeated = "Show.0000.S01E01.1080p.WEB-DL.DDP5.1.H.264-GRP"
+	torrents := make([]torrentclient.Torrent, 0, parallelParseThreshold*3)
+	torrents = append(torrents, torrentclient.Torrent{Hash: "dup-1", Name: repeated})
+	for i := range parallelParseThreshold * 2 {
+		torrents = append(torrents, torrentclient.Torrent{
+			Hash: string(rune('a'+i%26)) + "-" + string(rune('0'+i%10)),
+			Name: "Show." + string(rune('A'+i/20)) + ".S01E" + string(rune('0'+(i%9)+1)) + ".1080p.WEB-DL-GRP",
+		})
+	}
+	torrents = append(torrents, torrentclient.Torrent{Hash: "dup-2", Name: repeated})
+
+	store := newTestStore(&fakeConnector{adapter: &fakeAdapter{torrents: torrents}})
+	inv := readInventory(t, newTestClient(t, store, "default", &domain.Client{}, domain.FuzzyMatching{}))
+
+	crossSeeds := slices.Collect(inv.SameSeason(seasonOf(repeated)))
+	require.Len(t, crossSeeds, 2)
+	assert.Equal(t, []string{"dup-1", "dup-2"}, []string{crossSeeds[0].Torrent.Hash, crossSeeds[1].Torrent.Hash})
+	assert.Same(t, crossSeeds[0].Release, crossSeeds[1].Release, "parallel cold parse must still share one *rls.Release per unique name")
+}
+
+type fakeVersionedAdapter struct {
+	fakeAdapter
+	version   uint64
+	unchanged bool
+	sinceSeen []uint64
+}
+
+func (f *fakeVersionedAdapter) GetTorrentsSince(_ context.Context, sinceVersion uint64) ([]torrentclient.Torrent, uint64, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sinceSeen = append(f.sinceSeen, sinceVersion)
+	f.reads++
+	if f.unchanged && sinceVersion != 0 && sinceVersion == f.version {
+		return nil, f.version, false, nil
+	}
+	return f.torrents, f.version, true, nil
+}
+
+func TestInventory_ReusesSeasonsWhenVersionedAdapterReportsUnchanged(t *testing.T) {
+	const firstName = "Series.S01E01.1080p.WEB-DL-GRP"
+	const secondName = "Series.S01E02.1080p.WEB-DL-GRP"
+	adapter := &fakeVersionedAdapter{
+		fakeAdapter: fakeAdapter{torrents: []torrentclient.Torrent{{Hash: "a", Name: firstName}}},
+		version:     1,
+	}
+	store := newTestStore(&fakeConnector{adapter: adapter})
+	client := newTestClient(t, store, "default", &domain.Client{}, domain.FuzzyMatching{})
+
+	inv1 := readInventory(t, client)
+	require.Equal(t, []string{firstName}, torrentNames(inv1.SameSeason(seasonOf(firstName))))
+	r1 := releaseOf(t, inv1, firstName)
+
+	// Next refresh reports unchanged -> new Inventory wrapper reusing the same seasons map.
+	adapter.unchanged = true
+	store.DiscardClient("default")
+	inv2 := readInventory(t, client)
+	assert.NotSame(t, inv1, inv2)
+	assert.Same(t, r1, releaseOf(t, inv2, firstName))
+	assert.Equal(t, []uint64{0, 1}, adapter.sinceSeen)
+
+	// Adapter reports a new version with an added torrent -> seasons rebuilds with both torrents.
+	adapter.unchanged = false
+	adapter.version = 2
+	adapter.torrents = append(adapter.torrents, torrentclient.Torrent{Hash: "b", Name: secondName})
+	store.DiscardClient("default")
+	inv3 := readInventory(t, client)
+	assert.Equal(t, []string{firstName, secondName}, torrentNames(inv3.SameSeason(seasonOf(firstName))))
+	assert.Same(t, r1, releaseOf(t, inv3, firstName))
+	assert.Equal(t, []uint64{0, 1, 1}, adapter.sinceSeen)
+}

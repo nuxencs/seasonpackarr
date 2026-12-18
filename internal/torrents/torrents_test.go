@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/autobrr/go-torrent/bencode"
@@ -116,7 +117,7 @@ func mustTorrentFromInfo(t *testing.T, info metainfo.Info) []byte {
 	t.Helper()
 
 	info.PieceLength = 256 * 1024
-	infoBytes, err := bencode.Marshal(info)
+	infoBytes, err := bencode.Marshal(&info)
 	require.NoError(t, err)
 	var torrent bytes.Buffer
 	require.NoError(t, (&metainfo.MetaInfo{InfoBytes: infoBytes}).Write(&torrent))
@@ -247,4 +248,140 @@ func TestEpisodes_RejectsSingleFileTorrent(t *testing.T) {
 
 	_, err = info.Episodes()
 	assert.ErrorContains(t, err, "not a directory")
+}
+
+func TestParse_MatchesMetainfo(t *testing.T) {
+	v2Tree := metainfo.FileTree{
+		Dir: map[string]metainfo.FileTree{
+			"Show.S01E01.mkv": {File: metainfo.FileTreeFile{Length: 1024, PiecesRoot: string(make([]byte, 32))}},
+			"Extras": {
+				Dir: map[string]metainfo.FileTree{
+					"Featurette.mkv": {File: metainfo.FileTreeFile{Length: 256, PiecesRoot: string(make([]byte, 32))}},
+				},
+			},
+		},
+	}
+
+	tests := map[string]struct {
+		raw       []byte
+		wantDir   bool
+		wantHasV1 bool
+		wantHasV2 bool
+		wantFiles int
+	}{
+		"v1 directory torrent": {
+			raw: mustTorrentFromInfo(t, metainfo.Info{
+				Name:   "Show.S01",
+				Pieces: make([]byte, 40),
+				Files: []metainfo.FileInfo{
+					{Path: []string{"Show.S01E01.mkv"}, Length: 123},
+					{Path: []string{".pad", "1024"}, Length: 1024, Attr: "p"},
+				},
+			}),
+			wantDir:   true,
+			wantHasV1: true,
+			wantFiles: 2,
+		},
+		"v1 single file torrent": {
+			raw: mustTorrentFromInfo(t, metainfo.Info{
+				Name:   "Show.S01E01.mkv",
+				Pieces: make([]byte, 20),
+				Length: 321,
+			}),
+			wantDir:   false,
+			wantHasV1: true,
+			wantFiles: 1,
+		},
+		"v1 with trailing whitespace and NUL": {
+			raw: append(mustTorrentFromInfo(t, metainfo.Info{
+				Name:   "Show.S02",
+				Pieces: make([]byte, 20),
+				Files:  []metainfo.FileInfo{{Path: []string{"Show.S02E01.mkv"}, Length: 456}},
+			}), '\n', 0),
+			wantDir:   true,
+			wantHasV1: true,
+			wantFiles: 1,
+		},
+		"pure v2 torrent with file tree": {
+			raw: mustTorrentFromInfo(t, metainfo.Info{
+				Name:        "PureV2.S01",
+				MetaVersion: 2,
+				FileTree:    v2Tree,
+			}),
+			wantDir:   true,
+			wantHasV1: false,
+			wantHasV2: true,
+			wantFiles: 2,
+		},
+		"hybrid torrent with file tree": {
+			raw: mustTorrentFromInfo(t, metainfo.Info{
+				Name:        "Hybrid.S01",
+				MetaVersion: 2,
+				Pieces:      make([]byte, 20),
+				Files:       []metainfo.FileInfo{{Path: []string{"Show.S01E01.mkv"}, Length: 1024}},
+				FileTree:    v2Tree,
+			}),
+			wantDir:   true,
+			wantHasV1: true,
+			wantHasV2: true,
+			wantFiles: 2,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			mi, err := metainfo.Load(bytes.NewReader(tc.raw))
+			require.NoError(t, err)
+			refInfo, err := mi.UnmarshalInfo()
+			require.NoError(t, err)
+
+			wantHashes := Hashes{
+				Legacy: metainfo.HashBytes(mi.InfoBytes).HexString(),
+				HasV1:  refInfo.HasV1(),
+			}
+			if refInfo.HasV2() {
+				wantHashes.V2 = metainfo.HashV2Bytes(mi.InfoBytes).HexString()
+			}
+			var wantFiles []File
+			var wantLength int64
+			for _, f := range refInfo.UpvertedFiles() {
+				wantFiles = append(wantFiles, File{
+					Path:    f.DisplayPath(&refInfo),
+					Size:    f.Length,
+					Padding: strings.Contains(f.Attr, "p"),
+				})
+				wantLength += f.Length
+			}
+			require.Len(t, wantFiles, tc.wantFiles)
+
+			info, hashes, err := Parse(tc.raw)
+			require.NoError(t, err)
+			assert.Equal(t, refInfo.BestName(), info.Name())
+			assert.Equal(t, tc.wantDir, info.IsDir())
+			assert.Equal(t, refInfo.IsDir(), info.IsDir())
+			assert.Equal(t, wantFiles, slices.Collect(info.Files()))
+			assert.Equal(t, wantLength, info.TotalLength())
+			assert.Equal(t, tc.wantHasV1, hashes.HasV1)
+			assert.Equal(t, tc.wantHasV2, hashes.V2 != "")
+			assert.Equal(t, wantHashes, hashes)
+
+			gotInfo, err := ParseInfo(tc.raw)
+			require.NoError(t, err)
+			gotHashes, err := InfoHashes(tc.raw)
+			require.NoError(t, err)
+			assert.Equal(t, info, gotInfo)
+			assert.Equal(t, hashes, gotHashes)
+		})
+	}
+}
+
+func TestParse_RejectsNonStringPiecesAndTrailingGarbage(t *testing.T) {
+	// Malformed pieces field (integer instead of byte string).
+	badPieces := []byte("d4:infod4:name8:Show.S0112:piece lengthi16384e6:piecesi42eee")
+	_, _, err := Parse(badPieces)
+	assert.Error(t, err)
+
+	// Non-whitespace trailing garbage after valid metainfo.
+	valid := mustTorrentFromInfo(t, metainfo.Info{Name: "Show.S01", Length: 1})
+	_, _, err = Parse(append(valid, 'x'))
+	assert.Error(t, err)
 }
