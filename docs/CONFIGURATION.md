@@ -620,11 +620,68 @@ sets `host`. On other systems, write the names in upper case, as this guide show
 At startup, seasonpackarr logs a warning for each `SEASONPACKARR__` variable that it does not know, for example
 `SEASONPACKARR__LOG_LEVL` or `SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_SAVEPATH`. An unknown variable does not stop startup,
 and seasonpackarr ignores its value. The variables of the command-line commands (`SEASONPACKARR__URL`,
-`SEASONPACKARR__CLIENT`, `SEASONPACKARR__AUTOBRR_URL`, and `SEASONPACKARR__AUTOBRR_API_KEY`) give no warning.
+`SEASONPACKARR__CLIENT`, `SEASONPACKARR__AUTOBRR_URL`, `SEASONPACKARR__AUTOBRR_API_KEY`, and
+`SEASONPACKARR__AUTOBRR_API_KEY_FILE`) give no warning.
 
 seasonpackarr ignores an environment variable with an empty value. The variables that v0.16.0 used for removed settings are
 the exception: they stop startup even when they are empty. See
 [Docker Compose and environment variables](UPGRADE-v1.md#docker-compose-and-environment-variables).
+
+### Secret files
+
+Secret settings also accept a `_FILE` environment variable whose value is the path to a file that holds the secret.
+This lets you keep secrets out of `config.yaml` and out of environment values, for example with Docker Compose
+`secrets:`, Kubernetes secret volumes, or systemd `LoadCredential`.
+
+Only these secret settings accept `_FILE`:
+
+| Environment variable | Setting |
+| --- | --- |
+| `SEASONPACKARR__API_TOKEN_FILE` | `apiToken` |
+| `SEASONPACKARR__CLIENTS_<NAME>_HOST_FILE` | `clients.<name>.host` (for example a qui reverse-proxy URL) |
+| `SEASONPACKARR__CLIENTS_<NAME>_PASSWORD_FILE` | `clients.<name>.password` |
+| `SEASONPACKARR__CLIENTS_<NAME>_APIKEY_FILE` | `clients.<name>.apiKey` |
+| `SEASONPACKARR__SEARCH_API_KEY_FILE` | `search.apiKey` |
+| `SEASONPACKARR__NOTIFICATIONS_DISCORD_FILE` | `notifications.discord` |
+| `SEASONPACKARR__NOTIFICATIONS_SHOUTRRR_FILE` | `notifications.shoutrrr` (URLs separated by spaces or line breaks) |
+| `SEASONPACKARR__AUTOBRR_API_KEY_FILE` | `seasonpackarr setup filter` autobrr API key |
+
+Other settings do not support `_FILE`; startup logs an unknown-variable warning and ignores them.
+
+Rules for `_FILE` variables:
+
+- **No conflicts:** setting both a variable and its `_FILE` counterpart to non-empty values stops the load. An empty
+  value is ignored, so an empty counterpart does not conflict.
+- **Line endings:** seasonpackarr strips trailing `\r` and `\n` characters from the file and keeps leading and trailing
+  spaces. For `SEASONPACKARR__NOTIFICATIONS_SHOUTRRR_FILE`, any whitespace separates URLs, so you can put one URL on
+  each line. For all other `_FILE` variables, an embedded line break or another control character stops the load.
+- **File checks:** symlinks to regular files are followed. A missing or unreadable file, a directory or special file
+  (such as a named pipe), an empty file (or a file with only line breaks), or a file larger than 64 KiB stops the load.
+  Errors name the variable and never show the file path or contents.
+- **CLI parity:** `seasonpackarr` commands read `SEASONPACKARR__API_TOKEN_FILE` automatically (for example through
+  `docker exec`), and ignore server-only `_FILE` variables.
+- **Rotation:** seasonpackarr watches `config.yaml`, not the secret files. It reads the secret files again when
+  `config.yaml` reloads, so changing a secret file alone needs a restart (or a `config.yaml` reload) to take effect.
+
+Example with Docker Compose `secrets:`:
+
+```yaml
+services:
+  seasonpackarr:
+    image: ghcr.io/nuxencs/seasonpackarr
+    environment:
+      SEASONPACKARR__API_TOKEN_FILE: /run/secrets/seasonpackarr_api_token
+      SEASONPACKARR__CLIENTS_DEFAULT_PASSWORD_FILE: /run/secrets/qbit_password
+    secrets:
+      - seasonpackarr_api_token
+      - qbit_password
+
+secrets:
+  seasonpackarr_api_token:
+    file: ./secrets/seasonpackarr_api_token
+  qbit_password:
+    file: ./secrets/qbit_password
+```
 
 ### Bad values
 
@@ -684,6 +741,7 @@ These settings need a restart:
 - `host` and `port`
 - `logPath`, `logMaxSize`, and `logMaxBackups`
 - `SEASONPACKARR__DISABLE_CONFIG_FILE`
+- changes to [secret files](#secret-files) when `config.yaml` itself does not reload
 
 When a reload removes a client or changes its connection, import, inventory, or source folder settings, seasonpackarr
 drops the cached connection and inventory of that client. The next request connects again. A new source folder gets a

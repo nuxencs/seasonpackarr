@@ -44,6 +44,23 @@ func declaredEnvironmentVariables(clientName string) []string {
 	return names
 }
 
+// declaredSecretFileEnvironmentVariables returns the _FILE variable of each secret setting, with clientName as the
+// client name.
+func declaredSecretFileEnvironmentVariables(clientName string) []string {
+	var names []string
+	for _, key := range configEnvKeys {
+		if key.secret {
+			names = append(names, envPrefix+key.name+fileEnvSuffix)
+		}
+	}
+	for _, key := range clientEnvKeys {
+		if key.secret {
+			names = append(names, envPrefix+"CLIENTS_"+clientName+"_"+key.name+fileEnvSuffix)
+		}
+	}
+	return names
+}
+
 // namedEnvironmentVariables returns the set of SEASONPACKARR__ variables that the repository file names, comments included.
 func namedEnvironmentVariables(t *testing.T, file string) map[string]bool {
 	t.Helper()
@@ -139,6 +156,15 @@ func TestConfigGuides_NameEachDeclaredVariable(t *testing.T) {
 	for _, name := range declaredEnvironmentVariables("<NAME>") {
 		_, ok := named[name]
 		assert.True(t, ok, "neither of %v names %s", configGuides, name)
+	}
+	for _, name := range declaredSecretFileEnvironmentVariables("<NAME>") {
+		_, ok := named[name]
+		assert.True(t, ok, "neither of %v names secret file variable %s", configGuides, name)
+	}
+	for _, name := range cliSecretEnvVariables {
+		full := envPrefix + name + fileEnvSuffix
+		_, ok := named[full]
+		assert.True(t, ok, "neither of %v names CLI secret file variable %s", configGuides, full)
 	}
 	// The examples must stay unknown, or the guide would show a warning that never happens.
 	require.Equal(t, guideUnknownVariableExamples, UnknownEnvironmentVariables(guideUnknownVariableExamples))

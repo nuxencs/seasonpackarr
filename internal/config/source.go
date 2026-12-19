@@ -47,6 +47,17 @@ func (e environment) lookup(key string) (string, bool) {
 	return e.rule.Lookup(e.entries, key)
 }
 
+// lookupVariable returns the first entry for key with its original name, as os.LookupEnv does.
+func (e environment) lookupVariable(key string) (variable, string, bool) {
+	folded := e.rule.Fold(key)
+	for _, entry := range e.entries {
+		if name, value, ok := strings.Cut(entry, "="); ok && e.rule.Fold(name) == folded {
+			return variable{name: name, folded: folded}, value, true
+		}
+	}
+	return variable{}, "", false
+}
+
 // variables yields each entry as a variable and its value.
 func (e environment) variables() iter.Seq2[variable, string] {
 	return func(yield func(variable, string) bool) {

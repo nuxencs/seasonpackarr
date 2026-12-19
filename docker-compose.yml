@@ -8,6 +8,7 @@ services:
       - "127.0.0.1:42069:42069"
     # Set your settings in /config/config.yaml. A variable below overrides the same setting in config.yaml, also when
     # seasonpackarr reloads config.yaml. Uncomment a variable only when you want it to override config.yaml.
+    # Secret settings also accept a _FILE suffix to read the value from a file; see docs/CONFIGURATION.md#secret-files.
     environment:
       # Core settings
       SEASONPACKARR__DISABLE_CONFIG_FILE: false # set to true to use only these variables, not config.yaml
