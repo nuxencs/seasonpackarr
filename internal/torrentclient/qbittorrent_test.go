@@ -1193,3 +1193,86 @@ func TestQbitAddressRedactor(t *testing.T) {
 		assert.Nil(t, qbitAddressRedactor(host), "%s has no secret part", host)
 	}
 }
+
+func TestQbitClient_BindSharesSessionWithDistinctPolicyAndScope(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu         sync.Mutex
+		loginCalls int
+		infoCalls  []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			loginCalls++
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "shared-sid"})
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/app/preferences":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"auto_tmm_enabled":true,"save_path":"/downloads"}`))
+		case "/api/v2/torrents/categories":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tv-hd":{"name":"tv-hd","savePath":"/downloads/hd"},"tv-uhd":{"name":"tv-uhd","savePath":"/downloads/uhd"}}`))
+		case "/api/v2/torrents/info":
+			category := r.URL.Query().Get("category")
+			infoCalls = append(infoCalls, category)
+			w.Header().Set("Content-Type", "application/json")
+			switch category {
+			case "tv-hd":
+				_, _ = w.Write([]byte(`[{"hash":"hd1","name":"Show.S01E01.1080p-GRP","category":"tv-hd"}]`))
+			case "tv-uhd":
+				_, _ = w.Write([]byte(`[{"hash":"uhd1","name":"Show.S01E01.2160p-GRP","category":"tv-uhd"}]`))
+			default:
+				_, _ = w.Write([]byte(`[]`))
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	hd, err := newQbitClient(t.Context(), &domain.Client{
+		Type:      "qbittorrent",
+		Host:      server.URL,
+		Username:  "admin",
+		Password:  "secret",
+		Import:    domain.ImportPolicy{Category: "tv-hd", Tags: []string{"hd"}},
+		Inventory: domain.InventoryScope{IncludeCategories: []string{"tv-hd"}},
+	})
+	require.NoError(t, err)
+
+	tags := []string{"4k"}
+	includeCategories := []string{"tv-uhd"}
+	bound := hd.Bind(
+		domain.ImportPolicy{Category: "tv-uhd", Tags: tags},
+		domain.InventoryScope{IncludeCategories: includeCategories},
+	)
+	tags[0] = "mutated-tag"
+	includeCategories[0] = "mutated-category"
+
+	uhd, ok := bound.(*qbitClient)
+	require.True(t, ok)
+
+	hdDest, err := hd.ImportDestination(t.Context())
+	require.NoError(t, err)
+	uhdDest, err := uhd.ImportDestination(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "/downloads/hd", hdDest.Root())
+	assert.Equal(t, "/downloads/uhd", uhdDest.Root())
+	assert.Equal(t, []string{"4k"}, uhd.policy.Tags, "Bind clones tags so caller mutations do not leak")
+
+	hdTorrents, err := hd.GetTorrents(t.Context())
+	require.NoError(t, err)
+	uhdTorrents, err := uhd.GetTorrents(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []Torrent{{Hash: "hd1", Name: "Show.S01E01.1080p-GRP"}}, hdTorrents)
+	assert.Equal(t, []Torrent{{Hash: "uhd1", Name: "Show.S01E01.2160p-GRP"}}, uhdTorrents)
+
+	mu.Lock()
+	assert.Equal(t, 1, loginCalls, "bound views share one login session")
+	assert.Equal(t, []string{"tv-hd", "tv-uhd"}, infoCalls)
+	mu.Unlock()
+}

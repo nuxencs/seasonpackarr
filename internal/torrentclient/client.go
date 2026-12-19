@@ -184,34 +184,13 @@ type TorrentClient interface {
 	Import(ctx context.Context, req ImportRequest) (ImportReport, error)
 }
 
-// VersionedTorrentClient is an optional interface for adapters that track
-// inventory changes incrementally (for example qBittorrent sync/maindata).
-// When the adapter's scoped torrent list has not changed since sinceVersion,
-// GetTorrentsSince returns changed=false with the current non-zero version, so
-// callers can reuse their indexed inventory without rebuilding it. A caller
-// with no prior version passes 0. Adapters that do not currently have an
-// incremental version (for example after falling back to a full read) return
-// version=0, changed=true.
-type VersionedTorrentClient interface {
-	GetTorrentsSince(ctx context.Context, sinceVersion uint64) (torrents []Torrent, version uint64, changed bool, err error)
-}
-
 // SharedTorrentClient is an optional interface for adapters whose underlying
-// network session (and incremental sync state, if any) can be shared across
-// configured clients with the same ConnectionKey. Bind returns a lightweight
-// TorrentClient view that shares that session while applying its own import
-// policy and inventory scope.
+// network session can be shared across configured clients with the same
+// ConnectionKey. Bind returns a lightweight TorrentClient view that shares
+// that session while applying its own import policy and inventory scope.
 type SharedTorrentClient interface {
 	TorrentClient
 	Bind(policy domain.ImportPolicy, scope domain.InventoryScope) TorrentClient
-}
-
-// ScopePruner is an optional interface for shared adapters that retain
-// per-scope state across reads (such as qBittorrent sync/maindata). Inventory
-// clean-up calls PruneScopes with the active scope keys of that connection so
-// removed scopes do not retain memory after a config reload.
-type ScopePruner interface {
-	PruneScopes(active map[string]struct{})
 }
 
 func fileResultsWithError(hashes []string, err error) []FileResult {
@@ -332,7 +311,7 @@ func EndpointOf(client domain.Client) Endpoint {
 
 // ConnectionKey identifies the authenticated torrent-client session that a
 // client config connects to. Configs with the same ConnectionKey can share one
-// underlying connection and sync session, even when their ImportPolicy,
+// underlying connection and session, even when their ImportPolicy,
 // InventoryScope, or SourceFolders differ. Its fields are unexported, so a
 // caller can only compare it, read its Endpoint, and use it as a map key.
 type ConnectionKey struct {

@@ -73,7 +73,6 @@ var (
 
 type qbitClient struct {
 	c      qbitAPI
-	sync   *qbitSync
 	policy domain.ImportPolicy
 	// scope limits GetTorrents only. The lookup of the added torrent ignores it.
 	scope domain.InventoryScope
@@ -111,14 +110,8 @@ func newQbitClient(ctx context.Context, client *domain.Client) (*qbitClient, err
 		return nil, err
 	}
 
-	var syncState *qbitSync
-	if canUseQbitSync(client, address) {
-		syncState = newQbitSync(c, api.safe)
-	}
-
 	return &qbitClient{
 		c:            api,
-		sync:         syncState,
 		policy:       client.Import,
 		scope:        client.Inventory,
 		findTimeout:  15 * time.Second,
@@ -127,39 +120,17 @@ func newQbitClient(ctx context.Context, client *domain.Client) (*qbitClient, err
 }
 
 // Bind returns a lightweight qBittorrent adapter sharing the underlying API
-// session and incremental SyncManager with q while applying policy and scope.
+// session with q while applying policy and scope.
 func (q *qbitClient) Bind(policy domain.ImportPolicy, scope domain.InventoryScope) TorrentClient {
 	policy.Tags = slices.Clone(policy.Tags)
 	return &qbitClient{
 		c:                    q.c,
-		sync:                 q.sync,
 		policy:               policy,
 		scope:                scope.Clone(),
 		inventoryReadWorkers: q.inventoryReadWorkers,
 		findTimeout:          q.findTimeout,
 		pollInterval:         q.pollInterval,
 	}
-}
-
-// PruneScopes drops cached per-scope torrent slices from the shared SyncManager
-// for scopes that no configured client on this connection still uses.
-func (q *qbitClient) PruneScopes(active map[string]struct{}) {
-	if q.sync == nil {
-		return
-	}
-	q.sync.pruneScopes(active)
-}
-
-// canUseQbitSync reports whether the client configuration is likely to own its
-// own qBittorrent WebUI sync session. A credential-less URL with a non-empty
-// path (such as a qui proxy key path "/proxy/<key>") shares the proxy's
-// upstream session with the proxy's own poller, so sync/maindata cannot stay
-// incremental and would bypass the proxy's cached torrents/info endpoint.
-func canUseQbitSync(client *domain.Client, address *url.URL) bool {
-	if client.Username != "" || client.Password != "" || client.APIKey != "" {
-		return true
-	}
-	return strings.Trim(address.Path, "/") == ""
 }
 
 // qbitAddressRedactor returns a function that hides what follows the host in
@@ -257,320 +228,12 @@ func (s safeQbitAPI) RequiresMinVersionCtx(ctx context.Context, minVersion *semv
 	return ok, s.safe(err)
 }
 
-// qbitTorrentMeta holds the torrent fields that affect inventory membership or
-// release matching. Changes to dynamic transfer fields (speeds, progress, ratio)
-// leave this value unchanged and avoid rebuilding the scoped inventory.
-type qbitTorrentMeta struct {
-	name     string
-	category string
-	tags     string
-}
-
-// qbitScopeCache holds the last filtered torrent list and monotonic version
-// for one InventoryScope sharing a qbitSync session.
-type qbitScopeCache struct {
-	torrents    []Torrent
-	version     uint64
-	metaVersion uint64
-	subcats     bool
-	valid       bool
-}
-
-// qbitSync tracks qBittorrent torrents incrementally via sync/maindata so each
-// inventory refresh after the first fetches only deltas. Multiple qbitClient
-// views on the same ConnectionKey share one qbitSync and filter the single
-// SyncSnapshot locally for their own InventoryScope. If the server does not
-// support sync/maindata or shares its upstream sync session with another poller,
-// qbitSync disables itself and qbitClient falls back to torrents/info.
-type qbitSync struct {
-	mu       sync.Mutex
-	sm       *qbittorrent.SyncManager
-	redact   func(error) error
-	disabled bool
-
-	// cbMu guards state written by SyncManager callbacks, which execute inside
-	// SyncManager's singleflight goroutine and can outlive a canceled caller ctx.
-	cbMu                   sync.Mutex
-	initialized            bool
-	resetPending           bool
-	leftOut                bool
-	sawFull                bool
-	consecutiveFullUpdates int
-	sharedSession          bool
-	pendingFull            bool
-	metaVersion            uint64
-	prevMeta               map[string]qbitTorrentMeta
-
-	// scopes caches filtered torrents and monotonic versions per InventoryScope.Key().
-	// nextVersion is monotonic across the lifetime of qbitSync so a pruned and
-	// recreated scope never reuses a version token held by inventory.Store.
-	// activeScopes tracks the scopes kept by the last pruneScopes call so an old
-	// in-flight view cannot re-insert a removed scope into scopes.
-	// Guarded by mu.
-	scopes       map[string]*qbitScopeCache
-	activeScopes map[string]struct{}
-	nextVersion  uint64
-}
-
-func newQbitSync(client *qbittorrent.Client, redact func(error) error) *qbitSync {
-	s := &qbitSync{redact: redact}
-	opts := qbittorrent.SyncOptions{
-		AutoSync:    false,
-		DynamicSync: false,
-		BeforeFullUpdate: func(_ context.Context, update *qbittorrent.MainData) error {
-			s.cbMu.Lock()
-			defer s.cbMu.Unlock()
-			s.pendingFull = true
-			s.sawFull = true
-			if s.resetPending {
-				s.resetPending = false
-				return nil
-			}
-			// A fresh dedicated qBittorrent session returns rid=1 on rid=0 and
-			// after a server restart. A higher rid on a full update means
-			// another poller is sharing the upstream sync session. Two
-			// consecutive full updates after initialization (with no delta in
-			// between) mean the endpoint does not preserve sync state across
-			// requests, so fall back to torrents/info.
-			if (!s.initialized && update.Rid > 1) || (s.initialized && update.Rid != 1) {
-				s.sharedSession = true
-				return nil
-			}
-			if s.initialized {
-				s.consecutiveFullUpdates++
-				if s.consecutiveFullUpdates >= 2 {
-					s.sharedSession = true
-				}
-			}
-			return nil
-		},
-		OnSyncUpdate: func(u qbittorrent.SyncUpdate) {
-			s.cbMu.Lock()
-			defer s.cbMu.Unlock()
-			if s.pendingFull {
-				s.rebuildMetaLocked(u.Snapshot)
-				s.pendingFull = false
-				s.metaVersion++
-				return
-			}
-			changed := false
-			if len(u.Changes.TorrentsRemoved) > 0 {
-				for _, hash := range u.Changes.TorrentsRemoved {
-					delete(s.prevMeta, hash)
-				}
-				changed = true
-			}
-			for _, hash := range u.Changes.Torrents {
-				t, ok := u.Snapshot.Torrent(hash)
-				if !ok {
-					continue
-				}
-				meta := qbitTorrentMeta{name: t.Name, category: t.Category, tags: t.Tags}
-				if old, existed := s.prevMeta[hash]; !existed || old != meta {
-					s.prevMeta[hash] = meta
-					changed = true
-				}
-			}
-			if changed {
-				s.metaVersion++
-			}
-		},
-		OnTorrentsLeftOut: func(_ []string) {
-			s.cbMu.Lock()
-			s.resetPending = true
-			s.leftOut = true
-			s.cbMu.Unlock()
-		},
-	}
-	s.sm = client.NewSyncManager(opts)
-	return s
-}
-
-func (s *qbitSync) rebuildMetaLocked(snap *qbittorrent.SyncSnapshot) {
-	if snap == nil {
-		s.prevMeta = nil
-		return
-	}
-	torrents := snap.Torrents()
-	meta := make(map[string]qbitTorrentMeta, len(torrents))
-	for _, t := range torrents {
-		meta[t.Hash] = qbitTorrentMeta{name: t.Name, category: t.Category, tags: t.Tags}
-	}
-	s.prevMeta = meta
-}
-
-func (s *qbitSync) disableLocked() {
-	s.disabled = true
-	s.sm = nil
-	s.scopes = nil
-	s.activeScopes = nil
-	s.cbMu.Lock()
-	s.prevMeta = nil
-	s.cbMu.Unlock()
-}
-
-func (s *qbitSync) pruneScopes(active map[string]struct{}) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	copied := make(map[string]struct{}, len(active))
-	for key := range active {
-		copied[key] = struct{}{}
-	}
-	s.activeScopes = copied
-	maps.DeleteFunc(s.scopes, func(key string, _ *qbitScopeCache) bool {
-		_, ok := copied[key]
-		return !ok
-	})
-}
-
-// sync refreshes the SyncManager and returns the scoped torrents. usedSync is
-// false when sync/maindata is disabled or unsupported so the caller falls back
-// to torrents/info.
-func (s *qbitSync) sync(ctx context.Context, q *qbitClient, sinceVersion uint64) (torrents []Torrent, version uint64, changed, usedSync bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.disabled || s.sm == nil {
-		return nil, 0, false, false, nil
-	}
-
-	for attempt := range 2 {
-		if syncErr := s.sm.Sync(ctx); syncErr != nil {
-			if isQbitSyncUnsupported(syncErr) {
-				s.disableLocked()
-				return nil, 0, false, false, nil
-			}
-			// SyncManager resets rid to 0 on sync error, so the next successful
-			// sync asks for a full update whose rid continues from the server count.
-			s.cbMu.Lock()
-			s.resetPending = true
-			s.leftOut = false
-			s.cbMu.Unlock()
-			return nil, 0, false, true, errtrace.WithStack(fmt.Errorf("failed to get torrents: %w", s.redact(syncErr)))
-		}
-		s.cbMu.Lock()
-		leftOut := s.leftOut
-		s.leftOut = false
-		s.cbMu.Unlock()
-		if !leftOut || attempt == 1 {
-			break
-		}
-	}
-
-	snap := s.sm.SnapshotUnchecked()
-	s.cbMu.Lock()
-	if s.initialized && !s.sawFull {
-		s.consecutiveFullUpdates = 0
-	}
-	s.sawFull = false
-	s.initialized = true
-	shared := s.sharedSession
-	if s.pendingFull {
-		s.rebuildMetaLocked(snap)
-		s.pendingFull = false
-		s.metaVersion++
-	}
-	metaVersion := s.metaVersion
-	s.cbMu.Unlock()
-
-	includeSubcats := false
-	if len(q.scope.IncludeCategories) > 0 {
-		includeSubcats, err = q.subcategoriesEnabled(ctx)
-		if err != nil {
-			if shared {
-				s.disableLocked()
-			}
-			return nil, 0, false, true, err
-		}
-	}
-
-	if shared {
-		// Use the full snapshot we already fetched for this call, then release
-		// SyncManager so subsequent reads use torrents/info directly.
-		filtered := q.filterSyncSnapshot(snap, includeSubcats)
-		s.disableLocked()
-		return filtered, 0, true, true, nil
-	}
-
-	scopeKey := q.scope.Key()
-	if s.activeScopes != nil {
-		if _, active := s.activeScopes[scopeKey]; !active {
-			// Serve old views without caching a scope that clean-up removed.
-			return q.filterSyncSnapshot(snap, includeSubcats), 0, true, true, nil
-		}
-	}
-	if s.scopes == nil {
-		s.scopes = make(map[string]*qbitScopeCache)
-	}
-	sc := s.scopes[scopeKey]
-	if sc == nil {
-		sc = &qbitScopeCache{}
-		s.scopes[scopeKey] = sc
-	}
-
-	if !sc.valid || metaVersion != sc.metaVersion || includeSubcats != sc.subcats {
-		next := q.filterSyncSnapshot(snap, includeSubcats)
-		if !sc.valid || !slices.Equal(sc.torrents, next) {
-			sc.torrents = next
-			s.nextVersion++
-			sc.version = s.nextVersion
-		}
-		sc.metaVersion = metaVersion
-		sc.subcats = includeSubcats
-		sc.valid = true
-	}
-
-	if sinceVersion != 0 && sinceVersion == sc.version {
-		return nil, sc.version, false, true, nil
-	}
-	return sc.torrents, sc.version, true, true, nil
-}
-
-// isQbitSyncUnsupported reports whether a sync/maindata error indicates that
-// the endpoint does not exist or is not implemented on the server/proxy.
-func isQbitSyncUnsupported(err error) bool {
-	if errors.Is(err, qbittorrent.ErrUnexpectedStatus) {
-		msg := err.Error()
-		return strings.Contains(msg, "status code: 404") || strings.Contains(msg, "status code: 405")
-	}
-	return strings.Contains(err.Error(), "status: 501")
-}
-
-// GetTorrents reads the inventory. On direct qBittorrent endpoints it uses
-// incremental sync/maindata deltas and falls back to torrents/info when sync
-// is unavailable or shares an upstream session.
-func (q *qbitClient) GetTorrents(ctx context.Context) ([]Torrent, error) {
-	if q.sync != nil {
-		torrents, _, _, usedSync, err := q.sync.sync(ctx, q, 0)
-		if usedSync {
-			if err != nil {
-				return nil, err
-			}
-			return slices.Clone(torrents), nil
-		}
-	}
-	return q.getTorrentsInfo(ctx)
-}
-
-// GetTorrentsSince implements VersionedTorrentClient so inventory.Store can
-// skip rebuilding its season map when an incremental sync reports no change to
-// the scoped torrent set.
-func (q *qbitClient) GetTorrentsSince(ctx context.Context, sinceVersion uint64) ([]Torrent, uint64, bool, error) {
-	if q.sync != nil {
-		torrents, version, changed, usedSync, err := q.sync.sync(ctx, q, sinceVersion)
-		if usedSync {
-			return torrents, version, changed, err
-		}
-	}
-	torrents, err := q.getTorrentsInfo(ctx)
-	return torrents, 0, true, err
-}
-
-// getTorrentsInfo reads the inventory via torrents/info. qBittorrent filters
-// the includes, and the adapter drops the excludes after the read, because
+// GetTorrents reads the inventory via torrents/info. qBittorrent filters the
+// includes, and the adapter drops the excludes after the read, because
 // torrents/info has no exclude filter. torrents/info takes one category and
 // one tag, and both together must match, so each include value is one read.
 // The reads run in parallel and merge by hash in a fixed order.
-func (q *qbitClient) getTorrentsInfo(ctx context.Context) ([]Torrent, error) {
+func (q *qbitClient) GetTorrents(ctx context.Context) ([]Torrent, error) {
 	if !q.scope.IsSet() {
 		return q.readInventory(ctx, []qbittorrent.TorrentFilterOptions{{}})
 	}
@@ -593,67 +256,6 @@ func (q *qbitClient) getTorrentsInfo(ctx context.Context) ([]Torrent, error) {
 		filters = append(filters, qbittorrent.TorrentFilterOptions{})
 	}
 	return q.readInventory(ctx, filters)
-}
-
-func (q *qbitClient) filterSyncSnapshot(snap *qbittorrent.SyncSnapshot, includeSubcats bool) []Torrent {
-	if snap == nil || snap.Len() == 0 {
-		return nil
-	}
-	all := snap.Torrents()
-	torrents := make([]Torrent, 0, len(all))
-	for _, t := range all {
-		if !q.scopeMatches(t, includeSubcats) {
-			continue
-		}
-		torrents = append(torrents, Torrent{Hash: t.Hash, Name: t.Name})
-	}
-	return torrents
-}
-
-func (q *qbitClient) scopeMatches(t *qbittorrent.Torrent, includeSubcats bool) bool {
-	if !q.scope.IsSet() {
-		return true
-	}
-	if q.scope.ExcludesCategory(t.Category) || qbitHasTag(t.Tags, q.scope.ExcludesTag) {
-		return false
-	}
-	if !q.scope.HasIncludes() {
-		return true
-	}
-	if qbitCategoryIncluded(q.scope.IncludeCategories, t.Category, includeSubcats) {
-		return true
-	}
-	return len(q.scope.IncludeTags) > 0 && qbitHasTag(t.Tags, q.scope.IncludesTag)
-}
-
-func qbitCategoryIncluded(includes []string, category string, includeSubcats bool) bool {
-	for _, inc := range includes {
-		if category == inc {
-			return true
-		}
-		if includeSubcats && len(category) > len(inc) && category[len(inc)] == '/' && strings.HasPrefix(category, inc) {
-			return true
-		}
-	}
-	return false
-}
-
-// subcategoriesEnabled reports whether qBittorrent includes subcategories when
-// selecting an include category. WebAPI 2.15+ (qBittorrent 5.2+) always enables
-// subcategories; older versions follow app/preferences use_subcategories.
-func (q *qbitClient) subcategoriesEnabled(ctx context.Context) (bool, error) {
-	always, err := q.c.RequiresMinVersionCtx(ctx, qbitAlwaysSubcategoriesVersion)
-	if err != nil && !errors.Is(err, qbittorrent.ErrUnsupportedVersion) {
-		return false, errtrace.WithStack(fmt.Errorf("failed to get torrents: %w", err))
-	}
-	if always {
-		return true, nil
-	}
-	prefs, err := q.c.GetAppPreferencesCtx(ctx)
-	if err != nil {
-		return false, errtrace.WithStack(fmt.Errorf("failed to get torrents: %w", err))
-	}
-	return prefs.UseSubcategories, nil
 }
 
 // supportsTagFilter reports whether torrents/info filters by tag. A failed
