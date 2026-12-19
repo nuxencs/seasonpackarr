@@ -410,55 +410,37 @@ func TestInventory_ParallelColdParseKeepsSharedReleasePointers(t *testing.T) {
 	assert.Same(t, crossSeeds[0].Release, crossSeeds[1].Release, "parallel cold parse must still share one *rls.Release per unique name")
 }
 
-type fakeVersionedAdapter struct {
-	fakeAdapter
-	version   uint64
-	unchanged bool
-	sinceSeen []uint64
-}
-
-func (f *fakeVersionedAdapter) GetTorrentsSince(_ context.Context, sinceVersion uint64) ([]torrentclient.Torrent, uint64, bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.sinceSeen = append(f.sinceSeen, sinceVersion)
-	f.reads++
-	if f.unchanged && sinceVersion != 0 && sinceVersion == f.version {
-		return nil, f.version, false, nil
-	}
-	return f.torrents, f.version, true, nil
-}
-
-func TestInventory_ReusesSeasonsWhenVersionedAdapterReportsUnchanged(t *testing.T) {
+func TestInventory_ReusesSeasonsWhenRefreshReturnsSameTorrents(t *testing.T) {
 	const firstName = "Series.S01E01.1080p.WEB-DL-GRP"
 	const secondName = "Series.S01E02.1080p.WEB-DL-GRP"
-	adapter := &fakeVersionedAdapter{
-		fakeAdapter: fakeAdapter{torrents: []torrentclient.Torrent{{Hash: "a", Name: firstName}}},
-		version:     1,
-	}
+	season := seasonOf(firstName)
+	adapter := &fakeAdapter{torrents: []torrentclient.Torrent{{Hash: "a", Name: firstName}}}
 	store := newTestStore(&fakeConnector{adapter: adapter})
 	client := newTestClient(t, store, "default", &domain.Client{}, domain.FuzzyMatching{})
 
 	inv1 := readInventory(t, client)
-	require.Equal(t, []string{firstName}, torrentNames(inv1.SameSeason(seasonOf(firstName))))
+	require.Equal(t, []string{firstName}, torrentNames(inv1.SameSeason(season)))
+	require.Len(t, inv1.seasons[season], 1)
 	r1 := releaseOf(t, inv1, firstName)
 
-	// Next refresh reports unchanged -> new Inventory wrapper reusing the same seasons map.
-	adapter.unchanged = true
+	// Refresh returns the exact same torrent list -> new Inventory wrapper reusing the same seasons map.
 	store.DiscardClient("default")
 	inv2 := readInventory(t, client)
 	assert.NotSame(t, inv1, inv2)
+	require.Len(t, inv2.seasons[season], 1)
+	assert.Same(t, &inv1.seasons[season][0], &inv2.seasons[season][0], "unchanged refresh must reuse the season entry backing array")
 	assert.Same(t, r1, releaseOf(t, inv2, firstName))
-	assert.Equal(t, []uint64{0, 1}, adapter.sinceSeen)
+	assert.Equal(t, 2, adapter.readCount())
 
-	// Adapter reports a new version with an added torrent -> seasons rebuilds with both torrents.
-	adapter.unchanged = false
-	adapter.version = 2
+	// Refresh returns an added torrent -> seasons rebuilds while reusing the parsed release of the first torrent.
 	adapter.torrents = append(adapter.torrents, torrentclient.Torrent{Hash: "b", Name: secondName})
 	store.DiscardClient("default")
 	inv3 := readInventory(t, client)
-	assert.Equal(t, []string{firstName, secondName}, torrentNames(inv3.SameSeason(seasonOf(firstName))))
+	assert.Equal(t, []string{firstName, secondName}, torrentNames(inv3.SameSeason(season)))
+	require.Len(t, inv3.seasons[season], 2)
+	assert.NotSame(t, &inv1.seasons[season][0], &inv3.seasons[season][0], "changed refresh must rebuild the season entry backing array")
 	assert.Same(t, r1, releaseOf(t, inv3, firstName))
-	assert.Equal(t, []uint64{0, 1, 1}, adapter.sinceSeen)
+	assert.Equal(t, 3, adapter.readCount())
 }
 
 func TestStore_SharesSessionAcrossClientsWithSameConnectionKey(t *testing.T) {
@@ -467,9 +449,6 @@ func TestStore_SharesSessionAcrossClientsWithSameConnectionKey(t *testing.T) {
 	session := &fakeSharedSession{
 		torrentsByKey: map[string][]torrentclient.Torrent{
 			scope.Key(): {{Hash: "a", Name: name}},
-		},
-		versionByKey: map[string]uint64{
-			scope.Key(): 1,
 		},
 	}
 	connects := 0
@@ -498,7 +477,8 @@ func TestStore_SharesSessionAcrossClientsWithSameConnectionKey(t *testing.T) {
 	uhd, err := store.Client(t.Context(), "default-4k", cfg)
 	require.NoError(t, err)
 	assert.Equal(t, 1, connects, "clients with the same ConnectionKey share one connect")
-	assert.Equal(t, hd.adapterID, uhd.adapterID, "bound views share the session ID")
+	assert.Same(t, session, hd.Adapter().(*fakeSharedView).session)
+	assert.Same(t, session, uhd.Adapter().(*fakeSharedView).session)
 	assert.Equal(t, "tv-hd", hd.Adapter().(*fakeSharedView).policy.Category)
 	assert.Equal(t, "tv-uhd", uhd.Adapter().(*fakeSharedView).policy.Category)
 
@@ -508,12 +488,10 @@ func TestStore_SharesSessionAcrossClientsWithSameConnectionKey(t *testing.T) {
 	assert.Same(t, inv1, inv2, "clients with the same ConnectionKey and scope share one inventory slot")
 	assert.Equal(t, 1, session.readCount())
 
-	// After discard, default-4k refreshes with sinceVersion=1 from the shared session and skips rebuild when unchanged.
-	session.unchangedByKey = map[string]bool{scope.Key(): true}
+	// After discard, default-4k refreshes through the shared session and reuses the parsed season map.
 	store.DiscardClient("default")
 	inv3 := readInventory(t, uhd)
 	assert.Equal(t, 2, session.readCount())
-	assert.Equal(t, []uint64{0, 1}, session.sinceSeen)
 	assert.Same(t, releaseOf(t, inv1, name), releaseOf(t, inv3, name))
 
 	// Changing only ImportPolicy rebinds onto the existing shared session with no extra connect.
@@ -573,7 +551,8 @@ func TestStore_DeduplicatesConcurrentConnectsOnSameConnectionKey(t *testing.T) {
 		require.NoError(t, err1)
 		require.NoError(t, err2)
 		assert.Equal(t, 1, connects)
-		assert.Equal(t, hd.adapterID, uhd.adapterID)
+		assert.Same(t, session, hd.Adapter().(*fakeSharedView).session)
+		assert.Same(t, session, uhd.Adapter().(*fakeSharedView).session)
 	})
 }
 

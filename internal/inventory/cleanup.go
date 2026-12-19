@@ -16,13 +16,12 @@ import (
 
 // CleanUp drops the connection and the inventory of each client that cfg no
 // longer has or configures differently, closes shared sessions that no client
-// of cfg uses anymore, prunes unused scopes on retained shared sessions, drops
-// the parsed names of each endpoint and inventory scope that no client of cfg
-// uses, and drops the scan result of each source folder that no client of cfg
-// names. Without it, each removed client or changed host keeps a full
-// inventory in memory until a restart. Then it tells the scan schedule to scan
-// the new folders of cfg. It returns the sorted names of the dropped
-// connections and the close errors of their adapters.
+// of cfg uses anymore, drops the parsed names of each endpoint and inventory
+// scope that no client of cfg uses, and drops the scan result of each source
+// folder that no client of cfg names. Without it, each removed client or
+// changed host keeps a full inventory in memory until a restart. Then it tells
+// the scan schedule to scan the new folders of cfg. It returns the sorted
+// names of the dropped connections and the close errors of their adapters.
 func (s *Store) CleanUp(cfg domain.Config) ([]string, error) {
 	current := func(name string, client domain.Client) bool {
 		configured, ok := cfg.Clients[name]
@@ -31,7 +30,6 @@ func (s *Store) CleanUp(cfg domain.Config) ([]string, error) {
 	usedConnKeys := make(map[torrentclient.ConnectionKey]struct{}, len(cfg.Clients))
 	usedSlots := make(map[inventorySlotKey]bool, len(cfg.Clients))
 	usedKeys := make(map[parsedNamesKey]bool, len(cfg.Clients))
-	activeScopesByConn := make(map[torrentclient.ConnectionKey]map[string]struct{}, len(cfg.Clients))
 	named := make(map[string]struct{})
 	for _, client := range cfg.Clients {
 		if client != nil {
@@ -40,24 +38,15 @@ func (s *Store) CleanUp(cfg domain.Config) ([]string, error) {
 			usedConnKeys[connKey] = struct{}{}
 			usedSlots[inventorySlotKey{connKey: connKey, scope: scopeKey}] = true
 			usedKeys[parsedNamesKeyFor(*client)] = true
-			if activeScopesByConn[connKey] == nil {
-				activeScopesByConn[connKey] = make(map[string]struct{})
-			}
-			activeScopesByConn[connKey][scopeKey] = struct{}{}
 			for _, folder := range client.SourceFolders {
 				named[folder] = struct{}{}
 			}
 		}
 	}
 
-	type pruneWork struct {
-		pruner torrentclient.ScopePruner
-		scopes map[string]struct{}
-	}
 	var (
 		dropped []string
 		closers []io.Closer
-		prunes  []pruneWork
 	)
 	s.mu.Lock()
 	// The checks and deletes share one lock, so no request can store data for cfg
@@ -83,10 +72,6 @@ func (s *Store) CleanUp(cfg domain.Config) ([]string, error) {
 			if closer, ok := sess.adapter.(io.Closer); ok {
 				closers = append(closers, closer)
 			}
-			continue
-		}
-		if pruner, ok := sess.adapter.(torrentclient.ScopePruner); ok {
-			prunes = append(prunes, pruneWork{pruner: pruner, scopes: activeScopesByConn[connKey]})
 		}
 	}
 	s.cleanUps++
@@ -101,9 +86,6 @@ func (s *Store) CleanUp(cfg domain.Config) ([]string, error) {
 	})
 	s.mu.Unlock()
 
-	for _, p := range prunes {
-		p.pruner.PruneScopes(p.scopes)
-	}
 	slices.Sort(dropped)
 	// One pending signal stands for any number of clean-ups, because the schedule reads the newest snapshot.
 	select {

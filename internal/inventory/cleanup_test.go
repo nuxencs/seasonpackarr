@@ -236,13 +236,11 @@ func TestCleanUp_KeepsSharedSessionUntilLastClientIsRemoved(t *testing.T) {
 	readInventory(t, uhdHandle)
 	require.Equal(t, 1, connects)
 
-	// Removing default keeps the shared session open for default-4k and prunes hdScope.
+	// Removing default keeps the shared session open for default-4k.
 	dropped, err := store.CleanUp(configWith(map[string]*domain.Client{"default-4k": uhd}))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"default"}, dropped)
 	assert.Zero(t, session.closeCount(), "shared session stays open while another client uses it")
-	require.Len(t, session.prunedScopes, 1)
-	assert.Equal(t, map[string]struct{}{uhdScope.Key(): {}}, session.prunedScopes[0])
 
 	// Changing only ImportPolicy on default-4k drops its binding without closing or reconnecting the shared session.
 	rebound := uhd.Clone()

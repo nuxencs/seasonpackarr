@@ -178,17 +178,13 @@ func (f *fakeProvider) store(cfg domain.Config) {
 }
 
 // fakeSharedSession simulates a real shared-session adapter (like qbitClient or
-// delugeClient) that supports Bind, VersionedTorrentClient, ScopePruner, and Close.
+// delugeClient) that supports Bind and Close.
 type fakeSharedSession struct {
-	mu             sync.Mutex
-	torrentsByKey  map[string][]torrentclient.Torrent
-	versionByKey   map[string]uint64
-	unchangedByKey map[string]bool
-	sinceSeen      []uint64
-	reads          int
-	closes         int
-	closeErr       error
-	prunedScopes   []map[string]struct{}
+	mu            sync.Mutex
+	torrentsByKey map[string][]torrentclient.Torrent
+	reads         int
+	closes        int
+	closeErr      error
 }
 
 func (f *fakeSharedSession) Bind(policy domain.ImportPolicy, scope domain.InventoryScope) torrentclient.TorrentClient {
@@ -234,16 +230,6 @@ func (f *fakeSharedSession) readCount() int {
 	return f.reads
 }
 
-func (f *fakeSharedSession) PruneScopes(active map[string]struct{}) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	copied := make(map[string]struct{}, len(active))
-	for k := range active {
-		copied[k] = struct{}{}
-	}
-	f.prunedScopes = append(f.prunedScopes, copied)
-}
-
 type fakeSharedView struct {
 	torrentclient.TorrentClient
 	session *fakeSharedSession
@@ -251,20 +237,9 @@ type fakeSharedView struct {
 	scope   domain.InventoryScope
 }
 
-func (f *fakeSharedView) GetTorrents(ctx context.Context) ([]torrentclient.Torrent, error) {
-	torrents, _, _, err := f.GetTorrentsSince(ctx, 0)
-	return torrents, err
-}
-
-func (f *fakeSharedView) GetTorrentsSince(_ context.Context, sinceVersion uint64) ([]torrentclient.Torrent, uint64, bool, error) {
+func (f *fakeSharedView) GetTorrents(context.Context) ([]torrentclient.Torrent, error) {
 	f.session.mu.Lock()
 	defer f.session.mu.Unlock()
 	f.session.reads++
-	f.session.sinceSeen = append(f.session.sinceSeen, sinceVersion)
-	key := f.scope.Key()
-	ver := f.session.versionByKey[key]
-	if f.session.unchangedByKey[key] && sinceVersion != 0 && sinceVersion == ver {
-		return nil, ver, false, nil
-	}
-	return f.session.torrentsByKey[key], ver, true, nil
+	return f.session.torrentsByKey[f.scope.Key()], nil
 }

@@ -53,8 +53,8 @@ type Store struct {
 
 	mu          sync.Mutex
 	connections map[string]connection
-	// shared holds one reusable session (and SyncManager, if any) per ConnectionKey
-	// for adapters that implement torrentclient.SharedTorrentClient.
+	// shared holds one reusable session per ConnectionKey for adapters that
+	// implement torrentclient.SharedTorrentClient.
 	shared map[torrentclient.ConnectionKey]*sharedSession
 	// connecting deduplicates concurrent connects to the same ConnectionKey.
 	connecting map[torrentclient.ConnectionKey]*connectAttempt
@@ -82,13 +82,9 @@ type Store struct {
 	// activeConnKeys holds the ConnectionKeys of the config of the last clean-up,
 	// and is nil before the first one.
 	activeConnKeys map[torrentclient.ConnectionKey]struct{}
-	// nextConnID assigns a unique non-zero ID to each connected adapter so
-	// versioned incremental reads never compare versions across two adapters.
-	nextConnID uint64
 }
 
 type sharedSession struct {
-	id      uint64
 	adapter torrentclient.SharedTorrentClient
 }
 
@@ -99,7 +95,6 @@ type connectAttempt struct {
 }
 
 type connection struct {
-	id      uint64
 	config  domain.Client
 	adapter torrentclient.TorrentClient
 	shared  *sharedSession
@@ -151,12 +146,10 @@ func parsedNamesKeyFor(client domain.Client) parsedNamesKey {
 // replaces them with the names it saw, so they never keep the names of removed
 // torrents.
 type parsedNames struct {
-	fuzzy     domain.FuzzyMatching
-	names     map[string]parsedName
-	torrents  []torrentclient.Torrent
-	seasons   map[release.SeasonKey][]Entry
-	version   uint64
-	adapterID uint64
+	fuzzy    domain.FuzzyMatching
+	names    map[string]parsedName
+	torrents []torrentclient.Torrent
+	seasons  map[release.SeasonKey][]Entry
 }
 
 type parsedName struct {
@@ -185,13 +178,12 @@ func New(connect ConnectFunc, log logger.Logger) *Store {
 
 // Client is a connected client of one config snapshot.
 type Client struct {
-	store     *Store
-	name      string
-	snapshot  domain.Config
-	config    domain.Client
-	fuzzy     domain.FuzzyMatching
-	adapter   torrentclient.TorrentClient
-	adapterID uint64
+	store    *Store
+	name     string
+	snapshot domain.Config
+	config   domain.Client
+	fuzzy    domain.FuzzyMatching
+	adapter  torrentclient.TorrentClient
 }
 
 // Client returns a connected handle for the client name in cfg. It reuses the
@@ -214,7 +206,6 @@ func (s *Store) Client(ctx context.Context, name string, cfg domain.Config) (*Cl
 		}
 		if sess, ok := s.shared[connKey]; ok {
 			cached := connection{
-				id:      sess.id,
 				config:  config.Clone(),
 				adapter: sess.adapter.Bind(config.Import, config.Inventory),
 				shared:  sess,
@@ -273,8 +264,6 @@ func (s *Store) connectAndStore(ctx context.Context, name string, config *domain
 	}
 
 	s.mu.Lock()
-	s.nextConnID++
-	id := s.nextConnID
 	// If a clean-up ran while this connect was in flight and dropped connKey,
 	// return the handle to this caller without caching the removed session.
 	droppedDuringConnect := s.cleanUps != cleanUps
@@ -284,19 +273,17 @@ func (s *Store) connectAndStore(ctx context.Context, name string, config *domain
 	}
 	var cached connection
 	if shared, ok := adapter.(torrentclient.SharedTorrentClient); ok {
-		sess := &sharedSession{id: id, adapter: shared}
+		sess := &sharedSession{adapter: shared}
 		if !droppedDuringConnect {
 			s.shared[connKey] = sess
 		}
 		cached = connection{
-			id:      id,
 			config:  config.Clone(),
 			adapter: shared.Bind(config.Import, config.Inventory),
 			shared:  sess,
 		}
 	} else {
 		cached = connection{
-			id:      id,
 			config:  config.Clone(),
 			adapter: adapter,
 		}
@@ -313,13 +300,12 @@ func (s *Store) connectAndStore(ctx context.Context, name string, config *domain
 
 func (s *Store) newClientHandle(name string, cfg domain.Config, cached connection) *Client {
 	return &Client{
-		store:     s,
-		name:      name,
-		snapshot:  cfg,
-		config:    cached.config,
-		fuzzy:     cfg.FuzzyMatching,
-		adapter:   cached.adapter,
-		adapterID: cached.id,
+		store:    s,
+		name:     name,
+		snapshot: cfg,
+		config:   cached.config,
+		fuzzy:    cfg.FuzzyMatching,
+		adapter:  cached.adapter,
 	}
 }
 
@@ -422,63 +408,25 @@ func (s *Store) scan(ctx context.Context, c *Client, current *slot) (*Inventory,
 	key := parsedNamesKeyFor(c.config)
 	s.mu.Lock()
 	cleanUps := s.cleanUps
-	var (
-		prevOwn      parsedNames
-		sinceVersion uint64
-	)
+	var prevOwn parsedNames
 	if own, ok := s.parsed[key]; ok && own.fuzzy == c.fuzzy {
 		prevOwn = own
-		if own.adapterID != 0 && own.adapterID == c.adapterID && own.seasons != nil {
-			sinceVersion = own.version
-		}
 	}
 	s.mu.Unlock()
 
-	var (
-		torrents []torrentclient.Torrent
-		version  uint64
-		changed  = true
-		err      error
-	)
-	if versioned, ok := c.adapter.(torrentclient.VersionedTorrentClient); ok {
-		torrents, version, changed, err = versioned.GetTorrentsSince(ctx, sinceVersion)
-	} else {
-		torrents, err = c.adapter.GetTorrents(ctx)
-	}
+	torrents, err := c.adapter.GetTorrents(ctx)
 	if err != nil {
 		return nil, err
 	}
 	// The validity starts at the client answer, not after the parse.
 	expiresAt := time.Now().Add(validity)
 
-	// Incremental adapter reported no change since sinceVersion: return a new
-	// Inventory handle sharing the immutable seasons map with zero rebuild work.
-	if !changed && prevOwn.seasons != nil {
-		inv := &Inventory{seasons: prevOwn.seasons, torrents: len(prevOwn.torrents)}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		current.inventory = inv
-		current.expiresAt = expiresAt
-		return inv, nil
-	}
-
-	// Full read returned the exact same torrent list as the last scan for this
-	// key and fuzzy setting: reuse the immutable seasons map and parsed names.
+	// Read returned the exact same torrent list as the last scan for this key
+	// and fuzzy setting: reuse the immutable seasons map and parsed names.
 	if prevOwn.seasons != nil && slices.Equal(torrents, prevOwn.torrents) {
 		inv := &Inventory{seasons: prevOwn.seasons, torrents: len(torrents)}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if _, ok := s.parsed[key]; ok || s.cleanUps == cleanUps {
-			updated := prevOwn
-			if version != 0 {
-				updated.version = version
-				updated.adapterID = c.adapterID
-			} else {
-				updated.version = 0
-				updated.adapterID = 0
-			}
-			s.parsed[key] = updated
-		}
 		current.inventory = inv
 		current.expiresAt = expiresAt
 		return inv, nil
@@ -542,22 +490,16 @@ func (s *Store) scan(ctx context.Context, c *Client, current *slot) (*Inventory,
 	inv := &Inventory{seasons: seasons, torrents: len(torrents)}
 
 	snapshotTorrents := slices.Clone(torrents)
-	var adapterID uint64
-	if version != 0 {
-		adapterID = c.adapterID
-	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Parsed names stay valid after a discard, so store them then too.
 	if _, ok := s.parsed[key]; ok || s.cleanUps == cleanUps {
 		s.parsed[key] = parsedNames{
-			fuzzy:     c.fuzzy,
-			names:     names,
-			torrents:  snapshotTorrents,
-			seasons:   seasons,
-			version:   version,
-			adapterID: adapterID,
+			fuzzy:    c.fuzzy,
+			names:    names,
+			torrents: snapshotTorrents,
+			seasons:  seasons,
 		}
 	}
 	// A discard during the read removed current from the store, so no later call sees this inventory.
