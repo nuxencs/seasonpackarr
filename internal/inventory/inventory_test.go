@@ -413,18 +413,22 @@ func TestInventory_ParallelColdParseKeepsSharedReleasePointers(t *testing.T) {
 func TestInventory_ReusesSeasonsWhenRefreshReturnsSameTorrents(t *testing.T) {
 	const firstName = "Series.S01E01.1080p.WEB-DL-GRP"
 	const secondName = "Series.S01E02.1080p.WEB-DL-GRP"
+	season := seasonOf(firstName)
 	adapter := &fakeAdapter{torrents: []torrentclient.Torrent{{Hash: "a", Name: firstName}}}
 	store := newTestStore(&fakeConnector{adapter: adapter})
 	client := newTestClient(t, store, "default", &domain.Client{}, domain.FuzzyMatching{})
 
 	inv1 := readInventory(t, client)
-	require.Equal(t, []string{firstName}, torrentNames(inv1.SameSeason(seasonOf(firstName))))
+	require.Equal(t, []string{firstName}, torrentNames(inv1.SameSeason(season)))
+	require.Len(t, inv1.seasons[season], 1)
 	r1 := releaseOf(t, inv1, firstName)
 
 	// Refresh returns the exact same torrent list -> new Inventory wrapper reusing the same seasons map.
 	store.DiscardClient("default")
 	inv2 := readInventory(t, client)
 	assert.NotSame(t, inv1, inv2)
+	require.Len(t, inv2.seasons[season], 1)
+	assert.Same(t, &inv1.seasons[season][0], &inv2.seasons[season][0], "unchanged refresh must reuse the season entry backing array")
 	assert.Same(t, r1, releaseOf(t, inv2, firstName))
 	assert.Equal(t, 2, adapter.readCount())
 
@@ -432,7 +436,9 @@ func TestInventory_ReusesSeasonsWhenRefreshReturnsSameTorrents(t *testing.T) {
 	adapter.torrents = append(adapter.torrents, torrentclient.Torrent{Hash: "b", Name: secondName})
 	store.DiscardClient("default")
 	inv3 := readInventory(t, client)
-	assert.Equal(t, []string{firstName, secondName}, torrentNames(inv3.SameSeason(seasonOf(firstName))))
+	assert.Equal(t, []string{firstName, secondName}, torrentNames(inv3.SameSeason(season)))
+	require.Len(t, inv3.seasons[season], 2)
+	assert.NotSame(t, &inv1.seasons[season][0], &inv3.seasons[season][0], "changed refresh must rebuild the season entry backing array")
 	assert.Same(t, r1, releaseOf(t, inv3, firstName))
 	assert.Equal(t, 3, adapter.readCount())
 }
