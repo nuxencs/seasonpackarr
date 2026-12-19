@@ -8,15 +8,29 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"strings"
 )
 
 const (
 	fileEnvSuffix = "_FILE"
-	// maxSecretFileSize caps reads from a secret file so a misconfigured path (such as /dev/zero or a media file) cannot exhaust memory.
+	// maxSecretFileSize caps reads from a secret file so a misconfigured path (such as a media file) cannot exhaust memory.
 	maxSecretFileSize = 64 * 1024
 )
+
+var (
+	errSecretFileIsDir      = errors.New("points to a directory, not a file")
+	errSecretFileNotRegular = errors.New("does not point to a regular file")
+)
+
+func checkSecretFileInfo(info fs.FileInfo) error {
+	if info.IsDir() {
+		return errSecretFileIsDir
+	}
+	if !info.Mode().IsRegular() {
+		return errSecretFileNotRegular
+	}
+	return nil
+}
 
 // readSecretFile reads the secret value from path and trims trailing CR/LF line endings.
 // Errors omit both the file path and the file contents, because a misconfigured variable or the file itself can hold a secret.
@@ -28,9 +42,9 @@ func readSecretFile(path string) (string, error) {
 		return "", errors.New("has no file path; set a file path or remove the variable")
 	}
 
-	f, err := os.Open(path)
+	f, err := openSecretFile(path)
 	if err != nil {
-		return "", fmt.Errorf("could not be read: %w", unwrapPathError(err))
+		return "", err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -38,8 +52,8 @@ func readSecretFile(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("could not be read: %w", unwrapPathError(err))
 	}
-	if info.IsDir() {
-		return "", errors.New("points to a directory, not a file")
+	if err := checkSecretFileInfo(info); err != nil {
+		return "", err
 	}
 
 	data, err := io.ReadAll(io.LimitReader(f, maxSecretFileSize+1))

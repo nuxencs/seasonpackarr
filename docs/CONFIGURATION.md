@@ -655,9 +655,9 @@ Rules for `_FILE` variables:
 - **Line endings:** seasonpackarr strips trailing `\r` and `\n` characters from the file and keeps leading and trailing
   spaces. For `SEASONPACKARR__NOTIFICATIONS_SHOUTRRR_FILE`, any whitespace separates URLs, so you can put one URL on
   each line. For all other `_FILE` variables, an embedded line break or another control character stops the load.
-- **File checks:** symlinks are followed. A missing or unreadable file, a directory, an empty file (or a file with only
-  line breaks), or a file larger than 64 KiB stops the load. Errors name the variable and never show the file path or
-  contents.
+- **File checks:** symlinks to regular files are followed. A missing or unreadable file, a directory or special file
+  (such as a named pipe), an empty file (or a file with only line breaks), or a file larger than 64 KiB stops the load.
+  Errors name the variable and never show the file path or contents.
 - **CLI parity:** `seasonpackarr` commands read `SEASONPACKARR__API_TOKEN_FILE` automatically (for example through
   `docker exec`), and ignore server-only `_FILE` variables.
 - **Rotation:** seasonpackarr watches `config.yaml`, not the secret files. It reads the secret files again when
