@@ -48,6 +48,21 @@ func TestEnvKeysOf_PanicsOnBadDeclaration(t *testing.T) {
 				Host string `yaml:"host" env:"GROUP_HOST"`
 			} `yaml:"group" env:"GROUP"`
 		}](),
+		"secret tag on a field that no variable sets": reflect.TypeFor[struct {
+			Version string `yaml:"-" env:"-" secret:"true"`
+		}](),
+		"env name ending with _FILE": reflect.TypeFor[struct {
+			Token string `yaml:"token" env:"TOKEN_FILE"`
+		}](),
+		"unknown secret tag value": reflect.TypeFor[struct {
+			Token string `yaml:"token" env:"TOKEN" secret:"false"`
+		}](),
+		"secret tag on non-string type": reflect.TypeFor[struct {
+			Port int `yaml:"port" env:"PORT" secret:"true"`
+		}](),
+		"secret tag with default tag": reflect.TypeFor[struct {
+			Token string `yaml:"token" env:"TOKEN" secret:"true" default:"x"`
+		}](),
 	}
 	for name, declaration := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -86,8 +101,19 @@ func TestUnknownEnvironmentVariables(t *testing.T) {
 		"SEASONPACKARR__CLIENT=default",
 		"SEASONPACKARR__AUTOBRR_URL=http://autobrr:7474",
 		"SEASONPACKARR__AUTOBRR_API_KEY=key",
+		"SEASONPACKARR__AUTOBRR_API_KEY_FILE=/run/secrets/autobrr_key",
+		"SEASONPACKARR__AUTOBRR_URL_FILE=/run/secrets/autobrr_url",
+		"SEASONPACKARR__API_TOKEN_FILE=/run/secrets/api_token",
+		"SEASONPACKARR__PORT_FILE=/run/secrets/port",
+		"SEASONPACKARR__SEARCH_API_KEY_FILE=/run/secrets/prowlarr_key",
+		"SEASONPACKARR__NOTIFICATIONS_DISCORD_FILE=/run/secrets/discord",
+		"SEASONPACKARR__NOTIFICATIONS_SHOUTRRR_FILE=/run/secrets/shoutrrr",
 		"SEASONPACKARR__DISABLE_CONFIG_FILE=true",
 		"SEASONPACKARR__CLIENTS_DEFAULT_HOST=qbit",
+		"SEASONPACKARR__CLIENTS_DEFAULT_HOST_FILE=/run/secrets/client_host",
+		"SEASONPACKARR__CLIENTS_DEFAULT_PASSWORD_FILE=/run/secrets/client_password",
+		"SEASONPACKARR__CLIENTS_DEFAULT_APIKEY_FILE=/run/secrets/client_apikey",
+		"SEASONPACKARR__CLIENTS_DEFAULT_USERNAME_FILE=/run/secrets/client_username",
 		"SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_SAVE_PATH=/data",
 		"SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_SAVEPATH=/data",
 		"SEASONPACKARR__CLIENTS_DEFAULT=",
@@ -100,9 +126,12 @@ func TestUnknownEnvironmentVariables(t *testing.T) {
 		"SEASONPACKARR__CLIENTS_DEFAULT_PREIMPORTPATH=",
 	}
 	require.Equal(t, []string{
+		"SEASONPACKARR__AUTOBRR_URL_FILE",
 		"SEASONPACKARR__CLIENTS_DEFAULT",
 		"SEASONPACKARR__CLIENTS_DEFAULT_IMPORT_SAVEPATH",
+		"SEASONPACKARR__CLIENTS_DEFAULT_USERNAME_FILE",
 		"SEASONPACKARR__LOG_LEVL",
+		"SEASONPACKARR__PORT_FILE",
 		"SEASONPACKARR__SMART_MODE_TRESHOLD",
 	}, UnknownEnvironmentVariables(environ))
 }

@@ -88,8 +88,9 @@ filters.
 --webhook-url is the seasonpackarr URL that autobrr uses, for example
 http://seasonpackarr:42069 in Docker. Give the autobrr URL and API key with
 --autobrr-url and --autobrr-api-key, or with SEASONPACKARR__AUTOBRR_URL and
-SEASONPACKARR__AUTOBRR_API_KEY. Reads the API token and the client names from
-config; without a config, use --client and --api.
+SEASONPACKARR__AUTOBRR_API_KEY (or SEASONPACKARR__AUTOBRR_API_KEY_FILE). Reads
+the API token and the client names from config; without a config, use --client
+and --api.
 
 Use --dry-run to print each filter without a write to autobrr. A dry run with
 --filter-id reads the filter to show the actions that the update removes.`,
@@ -172,12 +173,17 @@ func (o *setupFilterOptions) run(cmd *cobra.Command) error {
 		if autobrrURL, err = parseBaseURL("autobrr URL", autobrrURL); err != nil {
 			return err
 		}
-		key := getenv(o.environ, "SEASONPACKARR__AUTOBRR_API_KEY")
+		var key string
 		if cmd.Flags().Changed("autobrr-api-key") {
 			key = o.autobrrKey
+		} else {
+			key, err = config.LookupSecret(o.environ, "SEASONPACKARR__AUTOBRR_API_KEY")
+			if err != nil {
+				return err
+			}
 		}
 		if key == "" {
-			return fmt.Errorf("set the autobrr API key with --autobrr-api-key or SEASONPACKARR__AUTOBRR_API_KEY")
+			return fmt.Errorf("set the autobrr API key with --autobrr-api-key or SEASONPACKARR__AUTOBRR_API_KEY (or SEASONPACKARR__AUTOBRR_API_KEY_FILE)")
 		}
 		api = autobrr.NewClient(autobrrURL, key)
 	}

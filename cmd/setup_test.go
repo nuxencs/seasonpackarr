@@ -1235,3 +1235,51 @@ func TestSetupFilterCommand_DryRunSkipsVerification(t *testing.T) {
 	assert.NotContains(t, stdout, "verification")
 	assert.False(t, slices.ContainsFunc(fake.requests, func(r capturedRequest) bool { return r.path == externalTestPath }))
 }
+
+func TestSetupFilterCommand_ReadsSecretsFromFiles(t *testing.T) {
+	isolateCLI(t)
+	dir := t.TempDir()
+	autobrrKeyFile := filepath.Join(dir, "autobrr_key")
+	apiTokenFile := filepath.Join(dir, "api_token")
+	require.NoError(t, os.WriteFile(autobrrKeyFile, []byte(fakeAutobrrKey+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(apiTokenFile, []byte("file-seasonpackarr-token\r\n"), 0o600))
+
+	t.Run("reads autobrr key and seasonpackarr API token from files", func(t *testing.T) {
+		fake, server := newFakeAutobrrAPI(t)
+		t.Setenv("SEASONPACKARR__AUTOBRR_URL", server.URL)
+		t.Setenv("SEASONPACKARR__AUTOBRR_API_KEY_FILE", autobrrKeyFile)
+		t.Setenv("SEASONPACKARR__API_TOKEN_FILE", apiTokenFile)
+
+		code, stdout, stderr := runCLI(t, "setup", "filter", "--webhook-url", "http://seasonpackarr:42069", "--client", "tv")
+
+		require.Equal(t, 0, code, stderr)
+		assert.Contains(t, stdout, "Created filter 1 (seasonpackarr-tv) for client tv")
+		assert.Contains(t, fake.storedJSON(t, 1, "external"), "file-seasonpackarr-token")
+	})
+
+	t.Run("rejects conflicting autobrr key variables", func(t *testing.T) {
+		fake, server := newFakeAutobrrAPI(t)
+		t.Setenv("SEASONPACKARR__AUTOBRR_URL", server.URL)
+		t.Setenv("SEASONPACKARR__AUTOBRR_API_KEY", "sentinel-direct-key")
+		t.Setenv("SEASONPACKARR__AUTOBRR_API_KEY_FILE", autobrrKeyFile)
+
+		code, stdout, stderr := runCLI(t, "setup", "filter", "--webhook-url", "http://seasonpackarr:42069", "--client", "tv", "--api", "secret")
+
+		assert.Equal(t, 1, code)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "environment variables SEASONPACKARR__AUTOBRR_API_KEY and SEASONPACKARR__AUTOBRR_API_KEY_FILE cannot both be set")
+		assert.NotContains(t, stderr, "sentinel")
+		assert.Empty(t, fake.requests)
+	})
+
+	t.Run("flag overrides autobrr key file variable", func(t *testing.T) {
+		_, server := newFakeAutobrrAPI(t)
+		t.Setenv("SEASONPACKARR__AUTOBRR_URL", server.URL)
+		t.Setenv("SEASONPACKARR__AUTOBRR_API_KEY_FILE", filepath.Join(dir, "missing"))
+
+		code, stdout, stderr := runCLI(t, "setup", "filter", "--webhook-url", "http://seasonpackarr:42069", "--client", "tv", "--api", "secret", "--autobrr-api-key", fakeAutobrrKey)
+
+		require.Equal(t, 0, code, stderr)
+		assert.Contains(t, stdout, "Created filter 1 (seasonpackarr-tv) for client tv")
+	})
+}

@@ -300,6 +300,17 @@ notifications:
 			env:  []string{"SEASONPACKARR__CLIENTS_DEFAULT_PASSWORD=sentinel-start-client-password\x01"},
 			want: "environment variable SEASONPACKARR__CLIENTS_DEFAULT_PASSWORD contains a control character",
 		},
+		"apiToken file variable points to missing path": {
+			env:  []string{"SEASONPACKARR__API_TOKEN_FILE=sentinel-start-api-token"},
+			want: "environment variable SEASONPACKARR__API_TOKEN_FILE could not be read:",
+		},
+		"apiToken and apiToken file conflict": {
+			env: []string{
+				"SEASONPACKARR__API_TOKEN=sentinel-start-api-token",
+				"SEASONPACKARR__API_TOKEN_FILE=/run/secrets/sentinel-start-api-token",
+			},
+			want: "environment variables SEASONPACKARR__API_TOKEN and SEASONPACKARR__API_TOKEN_FILE cannot both be set",
+		},
 		"legacy config.toml": {
 			legacy: true,
 			want:   "Error: A legacy 'config.toml' file has been detected.",
@@ -540,6 +551,24 @@ func TestStartCommand_KeepsDatabaseInDataDirectoryOfItsEnvironment(t *testing.T)
 	run.requireServes(t)
 
 	assert.FileExists(t, filepath.Join(dataHome, "seasonpackarr", "seasonpackarr.db"))
+}
+
+// TestStartCommand_ServesWithAPITokenFromFile proves start reads a secret from a *_FILE variable and serves it.
+func TestStartCommand_ServesWithAPITokenFromFile(t *testing.T) {
+	dir := t.TempDir()
+	port := reservePort(t)
+	tokenFile := filepath.Join(dir, "api_token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(startTestToken+"\n"), 0o600))
+
+	run := launchStart(t, "", port, []string{
+		"SEASONPACKARR__DISABLE_CONFIG_FILE=true",
+		"SEASONPACKARR__HOST=127.0.0.1",
+		fmt.Sprintf("SEASONPACKARR__PORT=%d", port),
+		"SEASONPACKARR__API_TOKEN_FILE=" + tokenFile,
+		"SEASONPACKARR__LOG_PATH=" + filepath.Join(dir, "seasonpackarr.log"),
+		"XDG_DATA_HOME=" + dir,
+	})
+	run.requireServes(t)
 }
 
 // TestStartCommand_AppliesReloadedConfig fails when start does not watch the config file, or when the reload does

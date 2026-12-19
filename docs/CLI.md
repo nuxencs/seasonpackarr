@@ -148,9 +148,9 @@ fails before it calls autobrr, because one filter has one `clientname`.
 | --- | --- | --- | --- |
 | seasonpackarr URL that autobrr uses | `--webhook-url` | None | Required, no default |
 | autobrr base URL | `--autobrr-url` | `SEASONPACKARR__AUTOBRR_URL` | Required, except with `--dry-run` without `--filter-id` |
-| autobrr API key | `--autobrr-api-key` | `SEASONPACKARR__AUTOBRR_API_KEY` | Required, except with `--dry-run` without `--filter-id` |
+| autobrr API key | `--autobrr-api-key` | `SEASONPACKARR__AUTOBRR_API_KEY` or `SEASONPACKARR__AUTOBRR_API_KEY_FILE` | Required, except with `--dry-run` without `--filter-id` |
 | Config directory | `--config`, `-c` | None | Discovery locations below |
-| seasonpackarr API token | `--api`, `-a` | `SEASONPACKARR__API_TOKEN` | `apiToken`, otherwise empty |
+| seasonpackarr API token | `--api`, `-a` | `SEASONPACKARR__API_TOKEN` or `SEASONPACKARR__API_TOKEN_FILE` | `apiToken`, otherwise empty |
 | Client name | `--client`, `-n` | `SEASONPACKARR__CLIENT` | Each configured client |
 | Filter to update | `--filter-id` | None | None, the command creates filters |
 
@@ -254,13 +254,15 @@ settings, which override local config, which overrides built-in defaults.
 | Service base URL | `--url` | `SEASONPACKARR__URL` | HTTP URL built from host and port |
 | Service host | `--host`, `-i` | `SEASONPACKARR__HOST` | `host`, otherwise loopback |
 | Service port | `--port`, `-p` | `SEASONPACKARR__PORT` | `port`, otherwise `42069` |
-| API token | `--api`, `-a` | `SEASONPACKARR__API_TOKEN` | `apiToken`, otherwise empty |
+| API token | `--api`, `-a` | `SEASONPACKARR__API_TOKEN` or `SEASONPACKARR__API_TOKEN_FILE` | `apiToken`, otherwise empty |
 | Client name | `--client`, `-n` | `SEASONPACKARR__CLIENT` | Sole configured client; without local clients, `default`; search selects all |
 
 The token belongs to seasonpackarr, not Prowlarr or the torrent client.
 `SEASONPACKARR__URL`, `SEASONPACKARR__CLIENT`, `SEASONPACKARR__AUTOBRR_URL`,
-and `SEASONPACKARR__AUTOBRR_API_KEY` are CLI-only environment settings, not YAML
-keys. Client names also include clients defined through the existing
+`SEASONPACKARR__AUTOBRR_API_KEY`, and `SEASONPACKARR__AUTOBRR_API_KEY_FILE`
+are CLI-only environment settings, not YAML keys. See
+[Secret files](CONFIGURATION.md#secret-files) for the `_FILE` rules. Client
+names also include clients defined through the existing
 `SEASONPACKARR__CLIENTS_...` environment settings.
 
 Config discovery checks these locations in order:
@@ -272,8 +274,8 @@ Config discovery checks these locations in order:
 API commands only read config. They do not create files, start a service, or
 require valid server-only settings such as import policies or
 `SEASONPACKARR__SMART_MODE`. A bad `SEASONPACKARR__HOST`,
-`SEASONPACKARR__API_TOKEN`, or `SEASONPACKARR__DISABLE_CONFIG_FILE` value is an
-error. An unreadable or
+`SEASONPACKARR__API_TOKEN`, `SEASONPACKARR__API_TOKEN_FILE`, or
+`SEASONPACKARR__DISABLE_CONFIG_FILE` value is an error. An unreadable or
 invalid existing config is an error. A missing implicit config permits remote
 use with flags and environment settings. An explicit `--config` directory must
 contain `config.yaml`. `SEASONPACKARR__DISABLE_CONFIG_FILE=true` skips file loading,

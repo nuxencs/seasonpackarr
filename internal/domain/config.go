@@ -15,11 +15,11 @@ const MinSourceFolderScanInterval = time.Minute
 
 type Client struct {
 	Type     string       `yaml:"type" env:"TYPE"`
-	Host     string       `yaml:"host" env:"HOST"`
+	Host     string       `yaml:"host" env:"HOST" secret:"true"`
 	Port     int          `yaml:"port" env:"PORT"`
 	Username string       `yaml:"username" env:"USERNAME"`
-	Password string       `yaml:"password" env:"PASSWORD"`
-	APIKey   string       `yaml:"apiKey" env:"APIKEY"`
+	Password string       `yaml:"password" env:"PASSWORD" secret:"true"`
+	APIKey   string       `yaml:"apiKey" env:"APIKEY" secret:"true"`
 	Import   ImportPolicy `yaml:"import"`
 	// Inventory limits the torrents that seasonpackarr reads from the client. qBittorrent only.
 	Inventory InventoryScope `yaml:"inventory"`
@@ -169,17 +169,17 @@ type FuzzyMatching struct {
 
 type Notifications struct {
 	NotificationLevel []string `yaml:"notificationLevel" env:"NOTIFICATIONS_NOTIFICATION_LEVEL" default:"MATCH,ERROR"`
-	Discord           string   `yaml:"discord" env:"NOTIFICATIONS_DISCORD"`
+	Discord           string   `yaml:"discord" env:"NOTIFICATIONS_DISCORD" secret:"true"`
 	// Shoutrrr holds one Shoutrrr URL for each notification destination other than the Discord webhook.
 	// Whitespace separates the URLs in the variable, because a Shoutrrr URL can hold commas, such as Telegram chats=a,b.
-	Shoutrrr []string `yaml:"shoutrrr" env:"NOTIFICATIONS_SHOUTRRR" sep:"whitespace"`
+	Shoutrrr []string `yaml:"shoutrrr" env:"NOTIFICATIONS_SHOUTRRR" sep:"whitespace" secret:"true"`
 }
 
 // Search configures Prowlarr search and opt-in RSS monitoring.
 type Search struct {
 	IndexerIDs      []int  `yaml:"indexerIDs" env:"SEARCH_INDEXER_IDS"`
 	ProwlarrURL     string `yaml:"prowlarrURL" env:"SEARCH_PROWLARR_URL"`
-	APIKey          string `yaml:"apiKey" env:"SEARCH_API_KEY"`
+	APIKey          string `yaml:"apiKey" env:"SEARCH_API_KEY" secret:"true"`
 	RSSInterval     string `yaml:"rssInterval" env:"SEARCH_RSS_INTERVAL" default:"0s"`
 	RequestInterval string `yaml:"requestInterval" env:"SEARCH_REQUEST_INTERVAL" default:"10s"`
 }
@@ -190,6 +190,7 @@ type Search struct {
 //     Struct and map fields are groups and have no env tag. env:"-" marks a field that no variable sets.
 //   - default: the default as variable text, for example "MATCH,ERROR" for a list. Client fields have no defaults.
 //   - sep: "whitespace" for a list variable that whitespace separates. Other lists use commas.
+//   - secret: "true" marks a secret setting that also accepts a _FILE environment variable whose value is a file path.
 //
 // The config package reads the tags once at package start and panics on a bad tag.
 // Clone, Client.Equal, and Client.Clone stay hand-written, so a new field must be added there too.
@@ -210,7 +211,7 @@ type Config struct {
 	// SourceFolderScanInterval is the time between two scans of the source folders, as duration text.
 	SourceFolderScanInterval string        `yaml:"sourceFolderScanInterval" env:"SOURCE_FOLDER_SCAN_INTERVAL" default:"15m"`
 	FuzzyMatching            FuzzyMatching `yaml:"fuzzyMatching"`
-	APIToken                 string        `yaml:"apiToken" env:"API_TOKEN"`
+	APIToken                 string        `yaml:"apiToken" env:"API_TOKEN" secret:"true"`
 	Notifications            Notifications `yaml:"notifications"`
 	Search                   Search        `yaml:"search"`
 }

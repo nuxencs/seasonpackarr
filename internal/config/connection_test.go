@@ -144,3 +144,33 @@ func TestReadConnectionSettings_SharesSourceOfFullLoad(t *testing.T) {
 	assert.Equal(t, "home-token", cfg.APIToken)
 	assert.Equal(t, filepath.Dir(configFile), cfg.ConfigPath)
 }
+
+func TestReadConnectionSettings_ReadsAPITokenFromFile(t *testing.T) {
+	tokenFile := writeSecretFile(t, "api_token", "file-api-token\n")
+	settings, err := ReadConnectionSettings(Input{Environ: []string{
+		"SEASONPACKARR__DISABLE_CONFIG_FILE=true",
+		"SEASONPACKARR__API_TOKEN_FILE=" + tokenFile,
+		// Server-only secret files are not read by connection settings, while client secret files still register client names.
+		"SEASONPACKARR__SEARCH_API_KEY_FILE=/nonexistent/prowlarr_key",
+		"SEASONPACKARR__NOTIFICATIONS_DISCORD_FILE=/nonexistent/discord",
+		"SEASONPACKARR__CLIENTS_TV_PASSWORD_FILE=/nonexistent/client_password",
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, "file-api-token", settings.APIToken)
+	assert.Equal(t, []string{"tv"}, settings.Clients)
+
+	_, err = ReadConnectionSettings(Input{Environ: []string{
+		"SEASONPACKARR__DISABLE_CONFIG_FILE=true",
+		"SEASONPACKARR__API_TOKEN=sentinel-direct",
+		"SEASONPACKARR__API_TOKEN_FILE=" + tokenFile,
+	}})
+	require.ErrorContains(t, err, "environment variables SEASONPACKARR__API_TOKEN and SEASONPACKARR__API_TOKEN_FILE cannot both be set")
+	assert.NotContains(t, err.Error(), "sentinel")
+
+	_, err = ReadConnectionSettings(Input{Environ: []string{
+		"SEASONPACKARR__DISABLE_CONFIG_FILE=true",
+		"SEASONPACKARR__API_TOKEN_FILE=" + filepath.Join(t.TempDir(), "sentinel-missing-token"),
+	}})
+	require.ErrorContains(t, err, "environment variable SEASONPACKARR__API_TOKEN_FILE could not be read:")
+	assert.NotContains(t, err.Error(), "sentinel")
+}

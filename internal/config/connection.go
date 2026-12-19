@@ -29,16 +29,20 @@ type ConnectionSettings struct {
 }
 
 // connectionEnvSettings omits the server-only variables, so a bad one does not stop the CLI. PORT is read as text below, so flags can override it.
-var connectionEnvSettings = map[string]func(*domain.Config, string) error{
+var connectionEnvSettings = map[string]envSetter[domain.Config]{
 	"HOST":      envSettings["HOST"],
 	"API_TOKEN": envSettings["API_TOKEN"],
 }
 
 // connectionClientEnvSettings creates each named client but ignores the value, because the CLI reads only the client names.
-var connectionClientEnvSettings = func() map[string]func(*domain.Client, string) error {
-	settings := make(map[string]func(*domain.Client, string) error, len(clientEnvSettings))
-	for setting := range clientEnvSettings {
-		settings[setting] = func(*domain.Client, string) error { return nil }
+var connectionClientEnvSettings = func() map[string]envSetter[domain.Client] {
+	settings := make(map[string]envSetter[domain.Client], len(clientEnvSettings))
+	for name, setter := range clientEnvSettings {
+		settings[name] = envSetter[domain.Client]{
+			set:         func(*domain.Client, string) error { return nil },
+			secret:      setter.secret,
+			ignoreValue: true,
+		}
 	}
 	return settings
 }()

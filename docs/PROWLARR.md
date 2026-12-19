@@ -114,7 +114,7 @@ matching rules, and import policies stay consistent until that run finishes.
 Environment overrides:
 
 - `SEASONPACKARR__SEARCH_PROWLARR_URL`
-- `SEASONPACKARR__SEARCH_API_KEY`
+- `SEASONPACKARR__SEARCH_API_KEY` (or `SEASONPACKARR__SEARCH_API_KEY_FILE`; see [Secret files](CONFIGURATION.md#secret-files))
 - `SEASONPACKARR__SEARCH_INDEXER_IDS` (comma-separated IDs, for example `2,5`)
 - `SEASONPACKARR__SEARCH_RSS_INTERVAL`
 - `SEASONPACKARR__SEARCH_REQUEST_INTERVAL`

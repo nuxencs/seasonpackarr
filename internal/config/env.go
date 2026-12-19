@@ -26,6 +26,8 @@ type envKey struct {
 	set func(field reflect.Value, value string) error
 	// defaultValue is not valid when the field has no default tag.
 	defaultValue reflect.Value
+	// secret marks a secret field that also accepts a _FILE environment variable.
+	secret bool
 }
 
 type envKeyTable []envKey
@@ -88,20 +90,37 @@ func envKeysOf(t reflect.Type) envKeyTable {
 			}
 			_, hasDefault := field.Tag.Lookup("default")
 			_, hasSep := field.Tag.Lookup("sep")
+			secretText, hasSecret := field.Tag.Lookup("secret")
 			if name == "-" {
-				if hasDefault || hasSep {
-					panic(fmt.Sprintf("config: field %s has env:\"-\" and a default or sep tag", where))
+				if hasDefault || hasSep || hasSecret {
+					panic(fmt.Sprintf("config: field %s has env:\"-\" and a default, sep, or secret tag", where))
 				}
 				continue
 			}
+			if strings.HasSuffix(name, fileEnvSuffix) {
+				panic(fmt.Sprintf("config: field %s has env name %s ending with %s", where, name, fileEnvSuffix))
+			}
 			if slices.ContainsFunc(keys, func(key envKey) bool { return key.name == name }) {
 				panic(fmt.Sprintf("config: field %s repeats the env name %s", where, name))
+			}
+			var isSecret bool
+			if hasSecret {
+				if secretText != "true" {
+					panic(fmt.Sprintf("config: field %s has the secret tag %q; use \"true\" or omit it", where, secretText))
+				}
+				if field.Type != reflect.TypeFor[string]() && field.Type != reflect.TypeFor[[]string]() {
+					panic(fmt.Sprintf("config: field %s has a secret tag on type %s; only string and []string are supported", where, field.Type))
+				}
+				if hasDefault {
+					panic(fmt.Sprintf("config: field %s has both secret and default tags", where))
+				}
+				isSecret = true
 			}
 			set, err := kindParser(field.Type, field.Tag.Get("sep"), hasSep)
 			if err != nil {
 				panic(fmt.Sprintf("config: field %s %v", where, err))
 			}
-			key := envKey{name: name, index: fieldIndex, set: set}
+			key := envKey{name: name, index: fieldIndex, set: set, secret: isSecret}
 			if text, ok := field.Tag.Lookup("default"); ok {
 				key.defaultValue = reflect.New(field.Type).Elem()
 				if err := set(key.defaultValue, text); err != nil {
@@ -115,16 +134,38 @@ func envKeysOf(t reflect.Type) envKeyTable {
 	return keys
 }
 
+type envSetter[T any] struct {
+	set    func(*T, string) error
+	secret bool
+	// ignoreValue skips reading a _FILE path or parsing the value when only the existence of a client entry matters.
+	ignoreValue bool
+}
+
 // setters returns a setter of each key's field in T. T must be the type that the table was walked from.
 // It is a function, not a generic method, because gofumpt cannot parse generic methods yet.
-func setters[T any](keys envKeyTable) map[string]func(*T, string) error {
-	set := make(map[string]func(*T, string) error, len(keys))
+func setters[T any](keys envKeyTable) map[string]envSetter[T] {
+	set := make(map[string]envSetter[T], len(keys))
 	for _, key := range keys {
-		set[key.name] = func(dst *T, value string) error {
-			return key.set(reflect.ValueOf(dst).Elem().FieldByIndex(key.index), value)
+		set[key.name] = envSetter[T]{
+			set: func(dst *T, value string) error {
+				return key.set(reflect.ValueOf(dst).Elem().FieldByIndex(key.index), value)
+			},
+			secret: key.secret,
 		}
 	}
 	return set
+}
+
+func lookupEnvSetter[T any](table map[string]envSetter[T], name string) (setter envSetter[T], base string, isFile bool, ok bool) {
+	if setter, ok := table[name]; ok {
+		return setter, name, false, true
+	}
+	if base, ok := strings.CutSuffix(name, fileEnvSuffix); ok {
+		if setter, ok := table[base]; ok && setter.secret {
+			return setter, base, true, true
+		}
+	}
+	return envSetter[T]{}, "", false, false
 }
 
 // kindParser returns the parser of the field type. The sep tag selects the list separator: a comma when absent, or "whitespace".
@@ -235,7 +276,11 @@ func parseIntList(entries iter.Seq[string]) ([]int, error) {
 }
 
 // cliEnvVariables are read by CLI commands in cmd, not by the service config.
-var cliEnvVariables = []string{"URL", "CLIENT", "AUTOBRR_URL", "AUTOBRR_API_KEY"}
+// cliSecretEnvVariables is the subset of cliEnvVariables that also accepts a _FILE suffix.
+var (
+	cliEnvVariables       = []string{"URL", "CLIENT", "AUTOBRR_URL", "AUTOBRR_API_KEY"}
+	cliSecretEnvVariables = []string{"AUTOBRR_API_KEY"}
+)
 
 // disableConfigFileEnv has no config field, so the key tables do not know it. configFileDisabled reads it.
 const disableConfigFileEnv = "DISABLE_CONFIG_FILE"
@@ -254,46 +299,105 @@ func applyEnvironment(cfg *domain.Config, env environment) error {
 	return applyEnvironmentSettings(cfg, env, envSettings, clientEnvSettings)
 }
 
+type envTarget struct {
+	client  string // empty for top-level settings
+	setting string
+}
+
+type envAssignment struct {
+	set         func(string) error
+	directVar   string
+	directValue string
+	fileVar     string
+	filePath    string
+}
+
 // applyEnvironmentSettings applies the variables that the maps name and joins an error for each value that does not parse.
 func applyEnvironmentSettings(
 	cfg *domain.Config,
 	env environment,
-	settings map[string]func(*domain.Config, string) error,
-	clientSettings map[string]func(*domain.Client, string) error,
+	settings map[string]envSetter[domain.Config],
+	clientSettings map[string]envSetter[domain.Client],
 ) error {
-	var errs []error
+	var (
+		errs        []error
+		order       []envTarget
+		assignments = make(map[envTarget]*envAssignment)
+	)
+	record := func(target envTarget, set func(string) error, varName, value string, isFile bool) {
+		a, ok := assignments[target]
+		if !ok {
+			a = &envAssignment{set: set}
+			assignments[target] = a
+			order = append(order, target)
+		}
+		if isFile {
+			a.fileVar, a.filePath = varName, value
+		} else {
+			a.directVar, a.directValue = varName, value
+		}
+	}
+
 	for variable, value := range env.variables() {
 		name, ok := strings.CutPrefix(variable.folded, envPrefix)
 		if !ok || value == "" {
 			continue
 		}
-		var err error
-		if set, ok := settings[name]; ok {
-			err = set(cfg, value)
-		} else if clientName, setting, ok := cutClientEnvVariable(name); ok && clientName != "" {
-			// An unknown variable only logs a warning, so it must not add an empty client that fails validation.
-			set, known := clientSettings[setting]
-			if !known {
+		if setter, base, isFile, ok := lookupEnvSetter(settings, name); ok {
+			if setter.ignoreValue {
 				continue
 			}
-			client, matchErr := clientForVariable(cfg.Clients, clientName)
-			if matchErr != nil {
-				errs = append(errs, fmt.Errorf("environment variable %s %w", variable.name, matchErr))
-				continue
-			}
-			err = set(client, value)
+			record(envTarget{setting: base}, func(v string) error { return setter.set(cfg, v) }, variable.name, value, isFile)
+			continue
 		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("environment variable %s %w", variable.name, err))
+		clientName, setting, ok := cutClientEnvVariable(name)
+		if !ok || clientName == "" {
+			continue
+		}
+		// An unknown variable only logs a warning, so it must not add an empty client that fails validation.
+		setter, base, isFile, known := lookupEnvSetter(clientSettings, setting)
+		if !known {
+			continue
+		}
+		clientKey, client, matchErr := clientForVariable(cfg.Clients, clientName)
+		if matchErr != nil {
+			errs = append(errs, fmt.Errorf("environment variable %s %w", variable.name, matchErr))
+			continue
+		}
+		if setter.ignoreValue {
+			continue
+		}
+		record(envTarget{client: clientKey, setting: base}, func(v string) error { return setter.set(client, v) }, variable.name, value, isFile)
+	}
+
+	for _, target := range order {
+		a := assignments[target]
+		if a.directVar != "" && a.fileVar != "" {
+			errs = append(errs, fmt.Errorf("environment variables %s and %s cannot both be set", a.directVar, a.fileVar))
+			continue
+		}
+		if a.fileVar != "" {
+			value, err := readSecretFile(a.filePath)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("environment variable %s %w", a.fileVar, err))
+				continue
+			}
+			if err := a.set(value); err != nil {
+				errs = append(errs, fmt.Errorf("environment variable %s %w", a.fileVar, err))
+			}
+			continue
+		}
+		if err := a.set(a.directValue); err != nil {
+			errs = append(errs, fmt.Errorf("environment variable %s %w", a.directVar, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// clientForVariable returns the client that a client variable names. The name in the variable is in upper case, so it
-// matches a config.yaml name in any case. A client that no entry names is created in lower case, so clients defined
-// only through environment variables work too.
-func clientForVariable(clients map[string]*domain.Client, name string) (*domain.Client, error) {
+// clientForVariable returns the canonical name and entry of the client that a client variable names. The name in the
+// variable is in upper case, so it matches a config.yaml name in any case. A client that no entry names is created in
+// lower case, so clients defined only through environment variables work too.
+func clientForVariable(clients map[string]*domain.Client, name string) (string, *domain.Client, error) {
 	var matches []string
 	for configName := range clients {
 		if strings.EqualFold(configName, name) {
@@ -302,18 +406,19 @@ func clientForVariable(clients map[string]*domain.Client, name string) (*domain.
 	}
 	switch len(matches) {
 	case 0:
+		key := strings.ToLower(name)
 		client := &domain.Client{}
-		clients[strings.ToLower(name)] = client
-		return client, nil
+		clients[key] = client
+		return key, client, nil
 	case 1:
 		// A null entry gets a client, as an absent one does.
 		if clients[matches[0]] == nil {
 			clients[matches[0]] = &domain.Client{}
 		}
-		return clients[matches[0]], nil
+		return matches[0], clients[matches[0]], nil
 	default:
 		slices.Sort(matches)
-		return nil, fmt.Errorf("matches the clients %q and %q; give the clients names that differ in more than letter case", matches[0], matches[1])
+		return "", nil, fmt.Errorf("matches the clients %q and %q; give the clients names that differ in more than letter case", matches[0], matches[1])
 	}
 }
 
@@ -339,13 +444,22 @@ func (e environment) unknownVariables() []string {
 // knownEnvironmentVariable includes the removed variables, because
 // validateDeprecatedConfigInputs stops startup with a migration error for them.
 func knownEnvironmentVariable(name string) bool {
-	if _, ok := envSettings[name]; ok || name == disableConfigFileEnv || slices.Contains(cliEnvVariables, name) {
+	if _, _, _, ok := lookupEnvSetter(envSettings, name); ok || name == disableConfigFileEnv {
+		return true
+	}
+	if slices.Contains(cliEnvVariables, name) {
+		return true
+	}
+	if base, ok := strings.CutSuffix(name, fileEnvSuffix); ok && slices.Contains(cliSecretEnvVariables, base) {
 		return true
 	}
 	if slices.Contains([]string{deprecatedParseTorrentFileEnv, deprecatedMetadataTVDBAPIKeyEnv, deprecatedMetadataTVDBPINEnv}, envPrefix+name) {
 		return true
 	}
 	clientName, setting, ok := cutClientEnvVariable(name)
-	_, known := clientEnvSettings[setting]
-	return ok && clientName != "" && (known || setting == deprecatedPreImportPathEnv)
+	if !ok || clientName == "" {
+		return false
+	}
+	_, _, _, known := lookupEnvSetter(clientEnvSettings, setting)
+	return known || setting == deprecatedPreImportPathEnv
 }
