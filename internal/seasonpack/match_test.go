@@ -38,13 +38,15 @@ func TestMatch_CountsEveryEpisodeOfMultiEpisodeTorrent(t *testing.T) {
 	tests := []struct {
 		name         string
 		onDisk       []int
+		noSize       int // the episode that the client lists with size 0
 		wantStatus   domain.StatusCode
 		wantReusable int
-		wantHint     bool
+		wantErr      error
 	}{
 		{name: "each file on disk", onDisk: []int{1, 2, 3}, wantStatus: domain.StatusSuccessfulMatch, wantReusable: 3},
 		{name: "one file missing", onDisk: []int{1, 3}, wantStatus: domain.StatusSuccessfulMatch, wantReusable: 2},
-		{name: "each file missing", wantStatus: domain.StatusFailedMatchToTorrentEps, wantHint: true},
+		{name: "one file with no size", onDisk: []int{1, 2, 3}, noSize: 1, wantStatus: domain.StatusSuccessfulMatch, wantReusable: 2},
+		{name: "each file missing", wantStatus: domain.StatusFailedMatchToTorrentEps, wantErr: ErrNoSourceOnDisk},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -54,7 +56,11 @@ func TestMatch_CountsEveryEpisodeOfMultiEpisodeTorrent(t *testing.T) {
 			require.NoError(t, os.Mkdir(filepath.Join(pack.sourceDir, bundle), 0o755))
 			for episode := 1; episode <= 3; episode++ {
 				name := filepath.Join(bundle, pack.episodeFile(episode))
-				pack.client.FilesByHash["bundle"] = append(pack.client.FilesByHash["bundle"], torrentclient.File{Name: name, Size: 1})
+				file := torrentclient.File{Name: name, Size: 1}
+				if episode == tt.noSize {
+					file.Size = 0
+				}
+				pack.client.FilesByHash["bundle"] = append(pack.client.FilesByHash["bundle"], file)
 				if slices.Contains(tt.onDisk, episode) {
 					writeEpisode(t, filepath.Join(pack.sourceDir, name))
 				}
@@ -65,7 +71,7 @@ func TestMatch_CountsEveryEpisodeOfMultiEpisodeTorrent(t *testing.T) {
 
 			assert.Equal(t, tt.wantStatus, outcome.Status)
 			assert.Equal(t, &Coverage{Reusable: tt.wantReusable, Total: 6}, outcome.Coverage)
-			assert.Equal(t, tt.wantHint, errors.Is(outcome.Err, ErrNoSourceOnDisk), outcome.Err)
+			assert.ErrorIs(t, outcome.Err, tt.wantErr)
 		})
 	}
 }
@@ -385,8 +391,7 @@ func TestEpisodeFilesFromFiles_FollowsTorrentClientPathContract(t *testing.T) {
 func TestEpisodeFilesFromFiles_SelectsEveryValidEpisode(t *testing.T) {
 	torrentClient := &torrentclienttest.Client{
 		Files: []torrentclient.File{
-			{Name: "Some.Show.S01/poster.jpg", Size: 50},          // not a video
-			{Name: "Some.Show.S01/Some.Show.S01E00.mkv", Size: 0}, // empty
+			{Name: "Some.Show.S01/poster.jpg", Size: 50}, // not a video
 			{Name: "Some.Show.S01/Some.Show.S01E01.mkv", Size: 1_000_000},
 			{Name: "Some.Show.S01/Some.Show.S01E02.mkv", Size: 1_100_000},
 		},

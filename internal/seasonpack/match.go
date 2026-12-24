@@ -305,13 +305,13 @@ func (c *call) readTorrentSources(ctx context.Context, candidates []inventory.En
 }
 
 // onDisk returns no reason when source is a regular file with the declared
-// size, and logs the reason when it is not. The inventory has no download state, so a
+// size, which must not be 0, and logs the reason when it is not. The inventory has no download state, so a
 // running episode download is a normal cause. The check does not prove that the
 // download is complete: a file that the client preallocated to its full size
 // passes. The torrent client still verifies the linked data during the import.
 func (c *call) onDisk(source release.EpisodeFile) notReusableReason {
 	info, err := os.Stat(source.Path())
-	if err == nil && info.Mode().IsRegular() && info.Size() == source.Size() {
+	if err == nil && info.Mode().IsRegular() && info.Size() == source.Size() && source.Size() > 0 {
 		return ""
 	}
 	return logNotReusable(c.log.Info(), source.Path(), info, err, source.Size())
@@ -363,26 +363,16 @@ func logNotReusable(event *zerolog.Event, path string, info fs.FileInfo, err err
 }
 
 // episodeFilesFromFiles returns each episode file of a torrent. A torrent that holds more than one episode, such as a
-// premiere bundle, supplies all of them. It fails when the torrent has no episode file with a size.
+// premiere bundle, supplies all of them. It fails when the torrent has no episode file.
 func episodeFilesFromFiles(files []torrentclient.File, savePath string) ([]release.EpisodeFile, error) {
 	var episodes []release.EpisodeFile
-	var sawEmpty bool
 	for _, f := range files {
-		episode, ok := release.ParseEpisodeFile(filepath.Join(savePath, f.Name), f.Size)
-		if !ok {
-			continue
+		if episode, ok := release.ParseEpisodeFile(filepath.Join(savePath, f.Name), f.Size); ok {
+			episodes = append(episodes, episode)
 		}
-		if f.Size == 0 {
-			sawEmpty = true
-			continue
-		}
-		episodes = append(episodes, episode)
 	}
-	if len(episodes) > 0 {
-		return episodes, nil
+	if len(episodes) == 0 {
+		return nil, errors.New("torrent has no episode file")
 	}
-	if sawEmpty {
-		return nil, errors.New("file size is empty")
-	}
-	return nil, errors.New("file name is empty")
+	return episodes, nil
 }
