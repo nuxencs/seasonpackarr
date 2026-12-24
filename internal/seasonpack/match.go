@@ -221,10 +221,10 @@ func parseTorrent(data []byte) (parsedTorrent, Outcome) {
 	return parsedTorrent{bytes: data, hashes: hashes, info: torrentInfo, episodes: eligibleEps}, Outcome{Status: domain.StatusSuccessfulMatch}
 }
 
-// readSources reads the episode file of each candidate and keeps the files that are on disk. The torrent sources come
+// readSources reads the episode files of each candidate and keeps the files that are on disk. The torrent sources come
 // before the file sources, because the episode matcher keeps the first source of a target, so a torrent wins over a
-// file of a source folder. missing counts the files whose stat call failed. The error holds each failed file-detail
-// read. A file that is not on disk is no error.
+// file of a source folder. missing counts the candidates for which the stat call of each episode file failed. The error
+// holds each failed file-detail read. A file that is not on disk is no error.
 func (c *call) readSources(ctx context.Context, candidates []inventory.Entry) (sources []release.EpisodeFile, missing int, err error) {
 	var torrentCandidates, fileCandidates []inventory.Entry
 	for _, candidate := range candidates {
@@ -249,7 +249,8 @@ func (c *call) readSources(ctx context.Context, candidates []inventory.Entry) (s
 }
 
 // readTorrentSources reads the episode files of each torrent candidate from the client and keeps the files that are on
-// disk. missing counts the files whose stat call failed. It makes no client call when there is no torrent candidate.
+// disk. missing counts the candidates for which the stat call of each episode file failed. It makes no client call when
+// there is no torrent candidate.
 func (c *call) readTorrentSources(ctx context.Context, candidates []inventory.Entry) ([]release.EpisodeFile, int, error) {
 	if len(candidates) == 0 {
 		return nil, 0, nil
@@ -287,13 +288,17 @@ func (c *call) readTorrentSources(ctx context.Context, candidates []inventory.En
 			c.log.Error().Err(err).Msgf("error getting file info: %s", candidate.Torrent.Name)
 			continue
 		}
+		var missingFiles int
 		for _, episode := range torrentEpisodes {
 			switch c.onDisk(episode) {
 			case "":
 				episodes = append(episodes, episode)
 			case reasonMissing:
-				missing++
+				missingFiles++
 			}
+		}
+		if missingFiles == len(torrentEpisodes) {
+			missing++
 		}
 	}
 	return episodes, missing, errors.Join(failures...)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/nuxencs/seasonpackarr/internal/domain"
@@ -31,24 +32,42 @@ func TestMatch_UsesTorrentEpisodeCoverage(t *testing.T) {
 	require.Equal(t, 1, pack.client.FileBatchCalls, "one plan must use one bulk file read")
 }
 
-// A torrent that holds more than one episode supplies each of its episode files.
+// A torrent that holds more than one episode supplies each of its episode files that is on disk. The path hint of a 445
+// needs each file of the torrent to be missing.
 func TestMatch_CountsEveryEpisodeOfMultiEpisodeTorrent(t *testing.T) {
-	pack := newPack(t, "Bundle", 6, 0)
-	const bundle = "Bundle.S01E01-E03.1080p.WEB-DL.H.264-RlsGrp"
-	pack.client.Torrents = []torrentclient.Torrent{{Name: bundle, Hash: "bundle"}}
-	for episode := 1; episode <= 3; episode++ {
-		name := filepath.Join(bundle, pack.episodeFile(episode))
-		require.NoError(t, os.MkdirAll(filepath.Join(pack.sourceDir, bundle), 0o755))
-		writeEpisode(t, filepath.Join(pack.sourceDir, name))
-		pack.client.FilesByHash["bundle"] = append(pack.client.FilesByHash["bundle"], torrentclient.File{Name: name, Size: 1})
+	tests := []struct {
+		name         string
+		onDisk       []int
+		wantStatus   domain.StatusCode
+		wantReusable int
+		wantHint     bool
+	}{
+		{name: "each file on disk", onDisk: []int{1, 2, 3}, wantStatus: domain.StatusSuccessfulMatch, wantReusable: 3},
+		{name: "one file missing", onDisk: []int{1, 3}, wantStatus: domain.StatusSuccessfulMatch, wantReusable: 2},
+		{name: "each file missing", wantStatus: domain.StatusFailedMatchToTorrentEps, wantHint: true},
 	}
-	f := newFixture(pack.client)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pack := newPack(t, "Bundle", 6, 0)
+			const bundle = "Bundle.S01E01-E03.1080p.WEB-DL.H.264-RlsGrp"
+			pack.client.Torrents = []torrentclient.Torrent{{Name: bundle, Hash: "bundle"}}
+			require.NoError(t, os.Mkdir(filepath.Join(pack.sourceDir, bundle), 0o755))
+			for episode := 1; episode <= 3; episode++ {
+				name := filepath.Join(bundle, pack.episodeFile(episode))
+				pack.client.FilesByHash["bundle"] = append(pack.client.FilesByHash["bundle"], torrentclient.File{Name: name, Size: 1})
+				if slices.Contains(tt.onDisk, episode) {
+					writeEpisode(t, filepath.Join(pack.sourceDir, name))
+				}
+			}
+			f := newFixture(pack.client)
 
-	outcome := f.processor.Match(t.Context(), f.defaultClient(t), pack.name, TorrentBytes(pack.torrent))
+			outcome := f.processor.Match(t.Context(), f.defaultClient(t), pack.name, TorrentBytes(pack.torrent))
 
-	require.NoError(t, outcome.Err)
-	require.Equal(t, domain.StatusSuccessfulMatch, outcome.Status)
-	require.Equal(t, &Coverage{Reusable: 3, Total: 6}, outcome.Coverage)
+			assert.Equal(t, tt.wantStatus, outcome.Status)
+			assert.Equal(t, &Coverage{Reusable: tt.wantReusable, Total: 6}, outcome.Coverage)
+			assert.Equal(t, tt.wantHint, errors.Is(outcome.Err, ErrNoSourceOnDisk), outcome.Err)
+		})
+	}
 }
 
 // A rejected match keeps no import plan: the import with a lower threshold
@@ -334,14 +353,14 @@ func TestMatch_ReturnsErrorOfFailedFetch(t *testing.T) {
 	require.Nil(t, outcome.Coverage)
 }
 
-// TestEpisodeFileFromFiles_FollowsTorrentClientPathContract locks in the load-bearing contract documented on
+// TestEpisodeFilesFromFiles_FollowsTorrentClientPathContract locks in the load-bearing contract documented on
 // torrentclient.TorrentClient: the hardlink source the processor uses is
 // filepath.Join(FileResult.SavePath, <file name from the same result>). File
 // names keep their torrent-root-folder prefix and SavePath is the absolute
 // on-disk download dir, so the parsed episode path is the real file path. A
 // future TorrentClient implementation that returns a bare basename or a
 // non-absolute SavePath would break hardlinking silently. This test fails first.
-func TestEpisodeFileFromFiles_FollowsTorrentClientPathContract(t *testing.T) {
+func TestEpisodeFilesFromFiles_FollowsTorrentClientPathContract(t *testing.T) {
 	torrentClient := &torrentclienttest.Client{
 		Torrents: []torrentclient.Torrent{{Hash: "abc123", Name: "Some.Show.S01.1080p"}},
 		SavePath: "/data/torrents/tv",
@@ -366,7 +385,8 @@ func TestEpisodeFileFromFiles_FollowsTorrentClientPathContract(t *testing.T) {
 func TestEpisodeFilesFromFiles_SelectsEveryValidEpisode(t *testing.T) {
 	torrentClient := &torrentclienttest.Client{
 		Files: []torrentclient.File{
-			{Name: "Some.Show.S01/poster.jpg", Size: 50}, // not a video
+			{Name: "Some.Show.S01/poster.jpg", Size: 50},          // not a video
+			{Name: "Some.Show.S01/Some.Show.S01E00.mkv", Size: 0}, // empty
 			{Name: "Some.Show.S01/Some.Show.S01E01.mkv", Size: 1_000_000},
 			{Name: "Some.Show.S01/Some.Show.S01E02.mkv", Size: 1_100_000},
 		},
@@ -374,8 +394,8 @@ func TestEpisodeFilesFromFiles_SelectsEveryValidEpisode(t *testing.T) {
 	episodes, err := episodeFilesFromFiles(torrentClient.Files, "")
 	require.NoError(t, err)
 	require.Len(t, episodes, 2)
-	require.Equal(t, "Some.Show.S01/Some.Show.S01E01.mkv", episodes[0].Path())
-	require.Equal(t, "Some.Show.S01/Some.Show.S01E02.mkv", episodes[1].Path())
+	assert.Equal(t, "Some.Show.S01/Some.Show.S01E01.mkv", episodes[0].Path())
+	assert.Equal(t, "Some.Show.S01/Some.Show.S01E02.mkv", episodes[1].Path())
 }
 
 func TestEpisodeFilesFromFiles_ErrorsWhenNoValidEpisode(t *testing.T) {
