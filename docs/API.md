@@ -199,7 +199,7 @@ file with the size that the client declares. Each such file gives one
 | --- | --- |
 | `source` | The path of the client episode file |
 | `reason` | `missing`, `not_regular_file`, or `size_mismatch` |
-| `want_size`, `got_size` | Only for `size_mismatch`: the size that the client declares and the size on disk, in bytes |
+| `want_size`, `got_size` | Only for `size_mismatch`: the size that the client declares and the size on disk, in bytes. A declared size of 0 is never reusable, so both can be 0 |
 | `error` | Only for `missing`, when the file check failed for a cause other than a file that does not exist, for example a denied permission |
 
 A running episode download is a normal cause of `size_mismatch`. `missing`

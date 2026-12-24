@@ -53,8 +53,16 @@ Current comparison logic checks:
 - do not link when the pack file is not a real episode video
 - do not link when file sizes disagree for episode-to-pack matching
 - count only a client episode file that is on disk: a regular file with the
-  size that the client declares. The inventory has no download state, so the
-  client also lists an episode that it still downloads
+  size that the client declares, which must not be 0. The inventory has no
+  download state, so the client also lists an episode that it still downloads
+- use each episode file of a client torrent, so a premiere bundle
+  (`Show.S01E01-E03`) supplies all of its episodes and they do not download
+  again. The candidate check compares only the torrent name, so each file must
+  still equal its target in every field of the matcher key. The key has no show
+  title: a file of another show inside the bundle is linked only when its size
+  in bytes and each other field are equal
+- give the path hint of status `445` only when each episode file of each
+  candidate is missing. Count the missing candidates, not the missing files
 - apply the on-disk rule in each plan build: the match, the plan build of the
   import after a cache miss, the refresh after a missing hardlink source, and a
   search run

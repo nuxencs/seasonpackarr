@@ -221,10 +221,10 @@ func parseTorrent(data []byte) (parsedTorrent, Outcome) {
 	return parsedTorrent{bytes: data, hashes: hashes, info: torrentInfo, episodes: eligibleEps}, Outcome{Status: domain.StatusSuccessfulMatch}
 }
 
-// readSources reads the episode file of each candidate and keeps the files that are on disk. The torrent sources come
+// readSources reads the episode files of each candidate and keeps the files that are on disk. The torrent sources come
 // before the file sources, because the episode matcher keeps the first source of a target, so a torrent wins over a
-// file of a source folder. missing counts the files whose stat call failed. The error holds each failed file-detail
-// read. A file that is not on disk is no error.
+// file of a source folder. missing counts the candidates for which the stat call of each episode file failed. The error
+// holds each failed file-detail read. A file that is not on disk is no error.
 func (c *call) readSources(ctx context.Context, candidates []inventory.Entry) (sources []release.EpisodeFile, missing int, err error) {
 	var torrentCandidates, fileCandidates []inventory.Entry
 	for _, candidate := range candidates {
@@ -248,8 +248,9 @@ func (c *call) readSources(ctx context.Context, candidates []inventory.Entry) (s
 	return sources, missing, err
 }
 
-// readTorrentSources reads the episode file of each torrent candidate from the client and keeps the files that are on
-// disk. missing counts the files whose stat call failed. It makes no client call when there is no torrent candidate.
+// readTorrentSources reads the episode files of each torrent candidate from the client and keeps the files that are on
+// disk. missing counts the candidates for which the stat call of each episode file failed. It makes no client call when
+// there is no torrent candidate.
 func (c *call) readTorrentSources(ctx context.Context, candidates []inventory.Entry) ([]release.EpisodeFile, int, error) {
 	if len(candidates) == 0 {
 		return nil, 0, nil
@@ -282,15 +283,21 @@ func (c *call) readTorrentSources(ctx context.Context, candidates []inventory.En
 			continue
 		}
 
-		episode, err := episodeFileFromFiles(result.Files, result.SavePath)
+		torrentEpisodes, err := episodeFilesFromFiles(result.Files, result.SavePath)
 		if err != nil {
 			c.log.Error().Err(err).Msgf("error getting file info: %s", candidate.Torrent.Name)
 			continue
 		}
-		switch c.onDisk(episode) {
-		case "":
-			episodes = append(episodes, episode)
-		case reasonMissing:
+		var missingFiles int
+		for _, episode := range torrentEpisodes {
+			switch c.onDisk(episode) {
+			case "":
+				episodes = append(episodes, episode)
+			case reasonMissing:
+				missingFiles++
+			}
+		}
+		if missingFiles == len(torrentEpisodes) {
 			missing++
 		}
 	}
@@ -298,13 +305,13 @@ func (c *call) readTorrentSources(ctx context.Context, candidates []inventory.En
 }
 
 // onDisk returns no reason when source is a regular file with the declared
-// size, and logs the reason when it is not. The inventory has no download state, so a
+// size, which must not be 0, and logs the reason when it is not. The inventory has no download state, so a
 // running episode download is a normal cause. The check does not prove that the
 // download is complete: a file that the client preallocated to its full size
 // passes. The torrent client still verifies the linked data during the import.
 func (c *call) onDisk(source release.EpisodeFile) notReusableReason {
 	info, err := os.Stat(source.Path())
-	if err == nil && info.Mode().IsRegular() && info.Size() == source.Size() {
+	if err == nil && info.Mode().IsRegular() && info.Size() == source.Size() && source.Size() > 0 {
 		return ""
 	}
 	return logNotReusable(c.log.Info(), source.Path(), info, err, source.Size())
@@ -355,17 +362,17 @@ func logNotReusable(event *zerolog.Event, path string, info fs.FileInfo, err err
 	return reason
 }
 
-func episodeFileFromFiles(files []torrentclient.File, savePath string) (release.EpisodeFile, error) {
+// episodeFilesFromFiles returns each episode file of a torrent. A torrent that holds more than one episode, such as a
+// premiere bundle, supplies all of them. It fails when the torrent has no episode file.
+func episodeFilesFromFiles(files []torrentclient.File, savePath string) ([]release.EpisodeFile, error) {
+	var episodes []release.EpisodeFile
 	for _, f := range files {
-		episode, ok := release.ParseEpisodeFile(filepath.Join(savePath, f.Name), f.Size)
-		if !ok {
-			continue
+		if episode, ok := release.ParseEpisodeFile(filepath.Join(savePath, f.Name), f.Size); ok {
+			episodes = append(episodes, episode)
 		}
-		if f.Size == 0 {
-			return release.EpisodeFile{}, errors.New("file size is empty")
-		}
-		return episode, nil
 	}
-
-	return release.EpisodeFile{}, errors.New("file name is empty")
+	if len(episodes) == 0 {
+		return nil, errors.New("torrent has no episode file")
+	}
+	return episodes, nil
 }
