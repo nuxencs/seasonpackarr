@@ -248,7 +248,7 @@ func (c *call) readSources(ctx context.Context, candidates []inventory.Entry) (s
 	return sources, missing, err
 }
 
-// readTorrentSources reads the episode file of each torrent candidate from the client and keeps the files that are on
+// readTorrentSources reads the episode files of each torrent candidate from the client and keeps the files that are on
 // disk. missing counts the files whose stat call failed. It makes no client call when there is no torrent candidate.
 func (c *call) readTorrentSources(ctx context.Context, candidates []inventory.Entry) ([]release.EpisodeFile, int, error) {
 	if len(candidates) == 0 {
@@ -282,16 +282,18 @@ func (c *call) readTorrentSources(ctx context.Context, candidates []inventory.En
 			continue
 		}
 
-		episode, err := episodeFileFromFiles(result.Files, result.SavePath)
+		torrentEpisodes, err := episodeFilesFromFiles(result.Files, result.SavePath)
 		if err != nil {
 			c.log.Error().Err(err).Msgf("error getting file info: %s", candidate.Torrent.Name)
 			continue
 		}
-		switch c.onDisk(episode) {
-		case "":
-			episodes = append(episodes, episode)
-		case reasonMissing:
-			missing++
+		for _, episode := range torrentEpisodes {
+			switch c.onDisk(episode) {
+			case "":
+				episodes = append(episodes, episode)
+			case reasonMissing:
+				missing++
+			}
 		}
 	}
 	return episodes, missing, errors.Join(failures...)
@@ -355,17 +357,27 @@ func logNotReusable(event *zerolog.Event, path string, info fs.FileInfo, err err
 	return reason
 }
 
-func episodeFileFromFiles(files []torrentclient.File, savePath string) (release.EpisodeFile, error) {
+// episodeFilesFromFiles returns each episode file of a torrent. A torrent that holds more than one episode, such as a
+// premiere bundle, supplies all of them. It fails when the torrent has no episode file with a size.
+func episodeFilesFromFiles(files []torrentclient.File, savePath string) ([]release.EpisodeFile, error) {
+	var episodes []release.EpisodeFile
+	var sawEmpty bool
 	for _, f := range files {
 		episode, ok := release.ParseEpisodeFile(filepath.Join(savePath, f.Name), f.Size)
 		if !ok {
 			continue
 		}
 		if f.Size == 0 {
-			return release.EpisodeFile{}, errors.New("file size is empty")
+			sawEmpty = true
+			continue
 		}
-		return episode, nil
+		episodes = append(episodes, episode)
 	}
-
-	return release.EpisodeFile{}, errors.New("file name is empty")
+	if len(episodes) > 0 {
+		return episodes, nil
+	}
+	if sawEmpty {
+		return nil, errors.New("file size is empty")
+	}
+	return nil, errors.New("file name is empty")
 }

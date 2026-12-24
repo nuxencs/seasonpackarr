@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/nuxencs/seasonpackarr/internal/domain"
@@ -28,6 +29,26 @@ func TestMatch_UsesTorrentEpisodeCoverage(t *testing.T) {
 	require.Equal(t, &Coverage{Reusable: 10, Total: 12}, outcome.Coverage)
 	require.False(t, pack.client.ImportCalled, "match evaluation must remain side-effect free")
 	require.Equal(t, 1, pack.client.FileBatchCalls, "one plan must use one bulk file read")
+}
+
+// A torrent that holds more than one episode supplies each of its episode files.
+func TestMatch_CountsEveryEpisodeOfMultiEpisodeTorrent(t *testing.T) {
+	pack := newPack(t, "Bundle", 6, 0)
+	const bundle = "Bundle.S01E01-E03.1080p.WEB-DL.H.264-RlsGrp"
+	pack.client.Torrents = []torrentclient.Torrent{{Name: bundle, Hash: "bundle"}}
+	for episode := 1; episode <= 3; episode++ {
+		name := filepath.Join(bundle, pack.episodeFile(episode))
+		require.NoError(t, os.MkdirAll(filepath.Join(pack.sourceDir, bundle), 0o755))
+		writeEpisode(t, filepath.Join(pack.sourceDir, name))
+		pack.client.FilesByHash["bundle"] = append(pack.client.FilesByHash["bundle"], torrentclient.File{Name: name, Size: 1})
+	}
+	f := newFixture(pack.client)
+
+	outcome := f.processor.Match(t.Context(), f.defaultClient(t), pack.name, TorrentBytes(pack.torrent))
+
+	require.NoError(t, outcome.Err)
+	require.Equal(t, domain.StatusSuccessfulMatch, outcome.Status)
+	require.Equal(t, &Coverage{Reusable: 3, Total: 6}, outcome.Coverage)
 }
 
 // A rejected match keeps no import plan: the import with a lower threshold
@@ -335,32 +356,35 @@ func TestEpisodeFileFromFiles_FollowsTorrentClientPathContract(t *testing.T) {
 	results := torrentClient.GetFiles(t.Context(), []string{ts[0].Hash})
 	require.Len(t, results, 1)
 	require.NoError(t, results[0].Err)
-	episode, err := episodeFileFromFiles(results[0].Files, results[0].SavePath)
+	episodes, err := episodeFilesFromFiles(results[0].Files, results[0].SavePath)
 	require.NoError(t, err)
 	require.Equal(t, "abc123", torrentClient.GotHash)
-	require.Equal(t, "/data/torrents/tv/Some.Show.S01.1080p/Some.Show.S01E01.1080p.mkv", episode.Path(), "hardlink source")
+	require.Len(t, episodes, 1)
+	require.Equal(t, "/data/torrents/tv/Some.Show.S01.1080p/Some.Show.S01E01.1080p.mkv", episodes[0].Path(), "hardlink source")
 }
 
-func TestEpisodeFileFromFiles_SelectsFirstValidEpisode(t *testing.T) {
+func TestEpisodeFilesFromFiles_SelectsEveryValidEpisode(t *testing.T) {
 	torrentClient := &torrentclienttest.Client{
 		Files: []torrentclient.File{
-			{Name: "Some.Show.S01/poster.jpg", Size: 50},                  // not a video
-			{Name: "Some.Show.S01/Some.Show.S01E01.mkv", Size: 1_000_000}, // first valid
+			{Name: "Some.Show.S01/poster.jpg", Size: 50}, // not a video
+			{Name: "Some.Show.S01/Some.Show.S01E01.mkv", Size: 1_000_000},
 			{Name: "Some.Show.S01/Some.Show.S01E02.mkv", Size: 1_100_000},
 		},
 	}
-	episode, err := episodeFileFromFiles(torrentClient.Files, "")
+	episodes, err := episodeFilesFromFiles(torrentClient.Files, "")
 	require.NoError(t, err)
-	require.Equal(t, "Some.Show.S01/Some.Show.S01E01.mkv", episode.Path())
+	require.Len(t, episodes, 2)
+	require.Equal(t, "Some.Show.S01/Some.Show.S01E01.mkv", episodes[0].Path())
+	require.Equal(t, "Some.Show.S01/Some.Show.S01E02.mkv", episodes[1].Path())
 }
 
-func TestEpisodeFileFromFiles_ErrorsWhenNoValidEpisode(t *testing.T) {
+func TestEpisodeFilesFromFiles_ErrorsWhenNoValidEpisode(t *testing.T) {
 	torrentClient := &torrentclienttest.Client{
 		Files: []torrentclient.File{
 			{Name: "Some.Show.S01/poster.jpg", Size: 50},
 			{Name: "Some.Show.S01/readme.txt", Size: 10},
 		},
 	}
-	_, err := episodeFileFromFiles(torrentClient.Files, "")
+	_, err := episodeFilesFromFiles(torrentClient.Files, "")
 	require.Error(t, err)
 }
