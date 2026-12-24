@@ -53,8 +53,8 @@ Current comparison logic checks:
 - do not link when the pack file is not a real episode video
 - do not link when file sizes disagree for episode-to-pack matching
 - count only a client episode file that is on disk: a regular file with the
-  size that the client declares. The inventory has no download state, so the
-  client also lists an episode that it still downloads
+  size that the client declares, which must not be 0. The inventory has no
+  download state, so the client also lists an episode that it still downloads
 - use each episode file of a client torrent, so a premiere bundle
   (`Show.S01E01-E03`) supplies all of its episodes and they do not download
   again. The candidate check compares only the torrent name, so each file must
